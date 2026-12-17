@@ -23,9 +23,9 @@ def fetch_messages(date_from, date_to):
     url = f"{BASE}/messages"
     r = requests.get(url, params={
         "chat_id": CHAT_ID,
-        "from": int(date_from.timestamp()),
-        "to": int(date_to.timestamp()),
-        "limit": 200,
+        "from": int(date_from.timestamp() * 1000),
+        "to": int(date_to.timestamp() * 1000),
+        "count": 100,
     }, headers={"Authorization": TOKEN}, timeout=60)
     r.raise_for_status()
     print("URL запроса:", r.url)
