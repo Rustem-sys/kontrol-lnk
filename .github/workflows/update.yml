@@ -13,20 +13,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Установка сертификатов Минцифры
+        run: |
+          sudo mkdir -p /usr/local/share/ca-certificates
+          sudo curl -fsSL -o /usr/local/share/ca-certificates/russian_trusted_root_ca.crt "https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt"
+          sudo curl -fsSL -o /usr/local/share/ca-certificates/russian_trusted_sub_ca.crt "https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt"
+          sudo update-ca-certificates
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Установка библиотек
         run: pip install -r requirements.txt
+
       - name: Сбор сообщений из чата
         env:
           MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
           MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
+          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
         run: python collect.py
+
       - name: Сохранить data.xlsx в репозиторий
         run: |
           git config user.name "collector-bot"
           git config user.email "actions@github.com"
           git add data.xlsx processed.json || true
-          git commit -m "обновление данных $(date -u +'%d.%m.%Y %H:%M')" || echo "нет изменений"
+          git commit -m "обновление данных $(date -u '+%d.%m.%Y %H:%M')" || echo "нет изменений"
           git push
