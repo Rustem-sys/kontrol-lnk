@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """Сбор отчётов из чата MAX -> накапливающая база data.xlsx (GitHub Actions).
-Парсер перенесён из рабочего Colab-ноутбука один в один."""
+Парсер перенесён из рабочего Colab-ноутбука один в один.
+
+Два слоя данных:
+- «Детально» / «Фамилия x Контроль» — зачёт каждому участнику (совместная
+  работа засчитывается каждому);
+- «Факт детально» / «Факт по видам контроля» — сколько контроля проведено
+  фактически (совместная запись считается один раз)."""
 
 import json
 import os
@@ -27,6 +33,11 @@ DEBUG_CONCL = False  # True — печатать, сколько заключе�
 REPORT_PERIOD = os.environ.get("REPORT_PERIOD", "month")   # month / prev / all
 DATE_FROM_ARG = os.environ.get("DATE_FROM", "")            # ДД.ММ.ГГГГ
 DATE_TO_ARG = os.environ.get("DATE_TO", "")                # ДД.ММ.ГГГГ
+
+DETAIL_COLS = ["Фамилия", "Вид контроля", "Дата", "Время",
+               "Количество", "Участников", "Текст"]
+FACT_COLS = ["Вид контроля", "Дата", "Время",
+             "Количество", "Участников", "Текст"]
 
 # ---------------- БАЗА ФАМИЛИЙ ----------------
 SURNAMES = [
@@ -473,22 +484,27 @@ def fetch_history(chat_id, max_pages=50, page_size=100):
 
 # ---------------- НАКОПЛЕННАЯ БАЗА ----------------
 def load_store():
-    """Читает накопленную базу. Если файла нет или он старого формата
-    (нет листа «Детально») — откладывает его в архив и начинает заново."""
+    """Читает накопленную базу (оба слоя). Если файла нет или он старого
+    формата (нет листа «Детально») — архивирует и начинает заново."""
+    empty_detail = pd.DataFrame(columns=DETAIL_COLS)
+    empty_fact = pd.DataFrame(columns=FACT_COLS)
     if os.path.exists(XLSX_FILE):
         try:
             xls = pd.ExcelFile(XLSX_FILE)
             if "Детально" in xls.sheet_names:
                 df = pd.read_excel(xls, sheet_name="Детально")
                 print("Загружена накопленная база:", len(df), "строк")
-                return df
+                fact = empty_fact
+                if "Факт детально" in xls.sheet_names:
+                    fact = pd.read_excel(xls, sheet_name="Факт детально")
+                    print("Загружен слой факта:", len(fact), "строк")
+                return df, fact
             print("В data.xlsx нет листа «Детально» (старый формат).",
                   "Старый файл сохранён как data_old.xlsx, база начинается заново.")
             os.replace(XLSX_FILE, "data_old.xlsx")
         except Exception as e:
             print("Не удалось прочитать старую базу:", e)
-    return pd.DataFrame(columns=["Фамилия", "Вид контроля", "Дата",
-                                 "Время", "Количество", "Текст"])
+    return empty_detail, empty_fact
 
 # ---------------- MAIN ----------------
 def main():
@@ -512,7 +528,7 @@ def main():
               datetime.fromtimestamp(max(m["timestamp"] for m in messages) / 1000, MSK))
 
     new_rows = []
-    seen_names = set()
+    fact_rows = []
     seen_now = []
 
     for m in messages:
@@ -535,7 +551,7 @@ def main():
         blocks, concl_events = parse_text(text)
 
         for labels, items in blocks:
-            seen_names.update(labels)
+            # Зачёт каждому участнику
             for method, qty in items:
                 for label in labels:
                     new_rows.append({"Фамилия": label,
@@ -543,9 +559,19 @@ def main():
                                      "Дата": dt.strftime("%d.%m.%Y"),
                                      "Время": dt.strftime("%H:%M"),
                                      "Количество": qty,
+                                     "Участников": len(labels),
                                      "Текст": text[:150]})
+                # Факт: совместная запись считается один раз
+                fact_rows.append({"Вид контроля": method,
+                                  "Дата": dt.strftime("%d.%m.%Y"),
+                                  "Время": dt.strftime("%H:%M"),
+                                  "Количество": qty,
+                                  "Участников": len(labels),
+                                  "Текст": text[:150]})
             if items and in_period:
-                print(f"  {dt.strftime('%d.%m %H:%M')} | {', '.join(labels)} | {items}")
+                tag = f" ({len(labels)} чел., факт x1)" if len(labels) > 1 else ""
+                print(f"  {dt.strftime('%d.%m %H:%M')} | {', '.join(labels)} | "
+                      f"{items}{tag}")
 
         for labels, qty in concl_events:
             if labels:
@@ -555,6 +581,7 @@ def main():
                                      "Дата": dt.strftime("%d.%m.%Y"),
                                      "Время": dt.strftime("%H:%M"),
                                      "Количество": qty,
+                                     "Участников": len(labels),
                                      "Текст": text[:150]})
             else:
                 new_rows.append({"Фамилия": "",
@@ -562,7 +589,15 @@ def main():
                                  "Дата": dt.strftime("%d.%m.%Y"),
                                  "Время": dt.strftime("%H:%M"),
                                  "Количество": qty,
+                                 "Участников": 0,
                                  "Текст": text[:150]})
+            # Факт: заключения по совместному блоку считаются один раз
+            fact_rows.append({"Вид контроля": "Заключений",
+                              "Дата": dt.strftime("%d.%m.%Y"),
+                              "Время": dt.strftime("%H:%M"),
+                              "Количество": qty,
+                              "Участников": len(labels) if labels else 0,
+                              "Текст": text[:150]})
             if DEBUG_CONCL and qty and in_period:
                 print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M})")
 
@@ -570,27 +605,39 @@ def main():
             seen_now.append(mid)
             seen_old.add(mid)
 
-    print("Новых разобранных строк:", len(new_rows))
+    print("Новых разобранных строк (зачёт):", len(new_rows))
+    print("Новых записей факта (совместные — один раз):", len(fact_rows))
     if seen_now:
         save_state(sorted(set(load_state()) | set(seen_now)))
 
-    # --- Накопление базы: старое «Детально» + новые строки ---
-    store = load_store()
+    # --- Накопление базы ---
+    store, fact_store = load_store()
     df_new = pd.DataFrame(new_rows)
     if not df_new.empty:
         store = pd.concat([store, df_new], ignore_index=True)
-    if store.empty:
+    fact_new = pd.DataFrame(fact_rows)
+    if not fact_new.empty:
+        fact_store = pd.concat([fact_store, fact_new], ignore_index=True)
+    if store.empty and fact_store.empty:
         print("База пуста — нечего сохранять.")
         return
 
+    store = store.reindex(columns=DETAIL_COLS)
+    fact_store = fact_store.reindex(columns=FACT_COLS)
     store = store.sort_values(["Дата", "Время"], ignore_index=True)
+    fact_store = fact_store.sort_values(["Дата", "Время"], ignore_index=True)
 
     # --- Отбор за период ---
     store["_dt"] = pd.to_datetime(store["Дата"], format="%d.%m.%Y")
     mask = (store["_dt"] >= pd.Timestamp(date_from.replace(tzinfo=None))) \
          & (store["_dt"] <= pd.Timestamp(date_to.replace(tzinfo=None)))
     period_df = store[mask].drop(columns="_dt")
-    print("Строк за выбранный период:", len(period_df))
+    print("Строк за выбранный период (зачёт):", len(period_df))
+
+    fact_store["_dt"] = pd.to_datetime(fact_store["Дата"], format="%d.%m.%Y")
+    fmask = (fact_store["_dt"] >= pd.Timestamp(date_from.replace(tzinfo=None))) \
+          & (fact_store["_dt"] <= pd.Timestamp(date_to.replace(tzinfo=None)))
+    fact_period = fact_store[fmask].drop(columns="_dt")
 
     # --- Сводки за период ---
     df = period_df[period_df["Вид контроля"] != "Заключений"]
@@ -607,6 +654,13 @@ def main():
         pivot = pivot[cols]
         pivot["ИТОГО"] = pivot.sum(axis=1)   # включая столбец «Заключений»
         pivot.loc["ВСЕГО"] = pivot.sum(axis=0)
+
+    # Факт по видам контроля: совместные записи считаются один раз
+    if not fact_period.empty:
+        fact_by_method = fact_period.groupby("Вид контроля")["Количество"].sum() \
+                                    .sort_values(ascending=False)
+    else:
+        fact_by_method = pd.Series(dtype=float)
 
     if not df.empty:
         by_method = df.groupby("Вид контроля")["Количество"].sum() \
@@ -628,6 +682,7 @@ def main():
     # --- Запись базы и дашборда ---
     with pd.ExcelWriter(XLSX_FILE, engine="openpyxl") as writer:
         store.to_excel(writer, sheet_name="Детально", index=False)
+        fact_store.to_excel(writer, sheet_name="Факт детально", index=False)
 
         if not pivot.empty:
             pivot.reset_index().to_excel(writer, sheet_name="Фамилия x Контроль",
@@ -635,6 +690,9 @@ def main():
         if len(by_method):
             by_method.reset_index().to_excel(writer, sheet_name="По видам контроля",
                                              index=False)
+        if len(fact_by_method):
+            fact_by_method.reset_index().to_excel(
+                writer, sheet_name="Факт по видам контроля", index=False)
         if not by_surname.empty:
             by_surname.reset_index().to_excel(writer, sheet_name="По фамилиям",
                                               index=False)
@@ -644,16 +702,16 @@ def main():
         ws_d["B1"] = f"Отчёт за период: {period_label}"
         ws_d["B2"] = f"Сформирован: {datetime.now(MSK):%d.%m.%Y %H:%M}"
 
-        if len(by_method):
-            ws_m = writer.sheets["По видам контроля"]
+        if len(fact_by_method):
+            ws_f = writer.sheets["Факт по видам контроля"]
             ch = BarChart()
             ch.type = "bar"
-            ch.title = f"Объёмы по видам контроля ({period_label})"
+            ch.title = f"Проведено фактически по видам контроля ({period_label})"
             ch.height, ch.width = 10, 18
-            data = Reference(ws_m, min_col=2, min_row=1,
-                             max_row=len(by_method) + 1)
-            cats = Reference(ws_m, min_col=1, min_row=2,
-                             max_row=len(by_method) + 1)
+            data = Reference(ws_f, min_col=2, min_row=1,
+                             max_row=len(fact_by_method) + 1)
+            cats = Reference(ws_f, min_col=1, min_row=2,
+                             max_row=len(fact_by_method) + 1)
             ch.add_data(data, titles_from_data=True)
             ch.set_categories(cats)
             ch.legend = None
@@ -675,17 +733,18 @@ def main():
             ws_d.add_chart(ch2, "B26")
 
     print()
-    print("СТАТИСТИКА ПО ВИДАМ КОНТРОЛЯ за период:")
-    if len(by_method):
-        print(by_method.to_string())
+    print("ФАКТИЧЕСКИ ПРОВЕДЕНО по видам контроля (совместные — один раз):")
+    if len(fact_by_method):
+        print(fact_by_method.to_string())
     else:
         print("  нет данных за период")
     print()
+    print("ЗАЧЁТ ПО ФАМИЛИЯМ за период (каждому — полный объём совместной работы):")
     if not by_surname.empty:
-        print("ПО ФАМИЛИЯМ за период (все методы + Заключений + ИТОГО):")
         print(by_surname.to_string())
         print()
-    print("Всего строк в накопленной базе:", len(store))
+    print("Всего строк в накопленной базе:", len(store),
+          "| факт:", len(fact_store))
     print("Файл", XLSX_FILE, "готов. Период:", period_label)
 
 if __name__ == "__main__":
