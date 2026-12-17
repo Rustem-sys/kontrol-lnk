@@ -500,13 +500,15 @@ def main():
 
     date_from, date_to, period_label = resolve_period()
     print("Период отчёта:", period_label)
+    ts_from = int(date_from.timestamp() * 1000)
+    ts_to = int(date_to.timestamp() * 1000)
 
     seen_old = set(load_state())
 
     messages = fetch_history(CHAT_ID)
     print("Получено сообщений из истории:", len(messages))
     if messages:
-        print("Диапазон истории:",
+        print("Диапазон истории (что отдал API):",
               datetime.fromtimestamp(min(m["timestamp"] for m in messages) / 1000, MSK),
               "-",
               datetime.fromtimestamp(max(m["timestamp"] for m in messages) / 1000, MSK))
@@ -526,6 +528,7 @@ def main():
 
         ts = m.get("timestamp", 0)
         dt = datetime.fromtimestamp(ts / 1000, MSK)
+        in_period = ts_from <= ts <= ts_to   # печать в лог — только за период
 
         if DEBUG_RAW:
             print("---- текст сообщения ----")
@@ -543,7 +546,7 @@ def main():
                                      "Время": dt.strftime("%H:%M"),
                                      "Количество": qty,
                                      "Текст": text[:150]})
-            if items:
+            if items and in_period:
                 print(f"  {dt.strftime('%d.%m %H:%M')} | {', '.join(labels)} | {items}")
 
         for labels, qty in concl_events:
@@ -562,7 +565,7 @@ def main():
                                  "Время": dt.strftime("%H:%M"),
                                  "Количество": qty,
                                  "Текст": text[:150]})
-            if DEBUG_CONCL and qty:
+            if DEBUG_CONCL and qty and in_period:
                 print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M})")
 
         if mid:
@@ -589,6 +592,7 @@ def main():
     mask = (store["_dt"] >= pd.Timestamp(date_from.replace(tzinfo=None))) \
          & (store["_dt"] <= pd.Timestamp(date_to.replace(tzinfo=None)))
     period_df = store[mask].drop(columns="_dt")
+    print("Строк за выбранный период:", len(period_df))
 
     # --- Сводки за период ---
     df = period_df[period_df["Вид контроля"] != "Заключений"]
@@ -603,7 +607,7 @@ def main():
         cols = [c for c in COLUMN_ORDER if c in pivot.columns]
         cols += sorted(c for c in pivot.columns if c not in COLUMN_ORDER)
         pivot = pivot[cols]
-        pivot["ИТОГО"] = pivot.sum(axis=1)
+        pivot["ИТОГО"] = pivot.sum(axis=1)   # включая столбец «Заключений»
         pivot.loc["ВСЕГО"] = pivot.sum(axis=0)
 
     if not df.empty:
@@ -615,10 +619,14 @@ def main():
     if concl_sum:
         by_method["Заключений"] = concl_sum
 
+    # По фамилиям: заключения отдельным столбцом + общий итог с ними
     if not pivot.empty:
-        by_surname = pivot.drop(index="ВСЕГО")["ИТОГО"].sort_values(ascending=False)
+        base_rows = pivot.drop(index="ВСЕГО")
+        cols_b = [c for c in ["Заключений"] if c in base_rows.columns]
+        by_surname = base_rows[cols_b + ["ИТОГО"]].sort_values("ИТОГО",
+                                                               ascending=False)
     else:
-        by_surname = pd.Series(dtype=float)
+        by_surname = pd.DataFrame()
 
     # --- Запись базы и дашборда ---
     with pd.ExcelWriter(XLSX_FILE, engine="openpyxl") as writer:
@@ -630,7 +638,7 @@ def main():
         if len(by_method):
             by_method.reset_index().to_excel(writer, sheet_name="По видам контроля",
                                              index=False)
-        if len(by_surname):
+        if not by_surname.empty:
             by_surname.reset_index().to_excel(writer, sheet_name="По фамилиям",
                                               index=False)
 
@@ -654,18 +662,16 @@ def main():
             ch.legend = None
             ws_d.add_chart(ch, "B4")
 
-        if not pivot.empty:
-            ws_p = writer.sheets["Фамилия x Контроль"]
-            n_rows = len(pivot) - 1          # без строки ВСЕГО
-            col_итого = len(pivot.columns) + 1
+        if not by_surname.empty:
+            ws_s = writer.sheets["По фамилиям"]
             ch2 = BarChart()
             ch2.type = "col"
-            ch2.title = f"ИТОГО по фамилиям ({period_label})"
+            ch2.title = f"ИТОГО по фамилиям, вкл. заключения ({period_label})"
             ch2.height, ch2.width = 10, 22
-            data2 = Reference(ws_p, min_col=col_итого, min_row=1,
-                              max_row=n_rows + 1)
-            cats2 = Reference(ws_p, min_col=1, min_row=2,
-                              max_row=n_rows + 1)
+            data2 = Reference(ws_s, min_col=len(by_surname.columns) + 1,
+                              min_row=1, max_row=len(by_surname) + 1)
+            cats2 = Reference(ws_s, min_col=1, min_row=2,
+                              max_row=len(by_surname) + 1)
             ch2.add_data(data2, titles_from_data=True)
             ch2.set_categories(cats2)
             ch2.legend = None
@@ -678,9 +684,12 @@ def main():
     else:
         print("  нет данных за период")
     print()
+    if not by_surname.empty:
+        print("ПО ФАМИЛИЯМ за период (Заключений + ИТОГО вкл. заключения):")
+        print(by_surname.to_string())
+        print()
     print("Всего строк в накопленной базе:", len(store))
     print("Файл", XLSX_FILE, "готов. Период:", period_label)
 
 if __name__ == "__main__":
     main()
-
