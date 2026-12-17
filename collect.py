@@ -413,7 +413,18 @@ def save_state(state):
 
 # ---------------- ПЕРИОД ОТЧЁТА ----------------
 def parse_date(s):
-    return datetime.strptime(s.strip(), "%d.%m.%Y").replace(tzinfo=MSK)
+    """Понимает и ДД.ММ.ГГГГ, и ММ.ДД.ГГГГ: если одно из чисел больше 12,
+    по нему однозначно определяется порядок."""
+    s = s.strip().replace("-", ".").replace("/", ".")
+    a, b, y = s.split(".")
+    a, b, y = int(a), int(b), int(y)
+    if a > 12:            # «17.12.2026» — день.месяц
+        d, m = a, b
+    elif b > 12:          # «12.17.2026» — месяц.день
+        d, m = b, a
+    else:                 # оба не больше 12 — считаем день.месяц
+        d, m = a, b
+    return datetime(y, m, d).replace(tzinfo=MSK)
 
 def resolve_period():
     """Возвращает (date_from, date_to, подпись) в МСК."""
@@ -575,8 +586,8 @@ def main():
 
     # --- Отбор за период ---
     store["_dt"] = pd.to_datetime(store["Дата"], format="%d.%m.%Y")
-    mask = (store["_dt"] >= pd.Timestamp(date_from.tz_localize(None))) \
-         & (store["_dt"] <= pd.Timestamp(date_to.tz_localize(None)))
+    mask = (store["_dt"] >= pd.Timestamp(date_from.replace(tzinfo=None))) \
+         & (store["_dt"] <= pd.Timestamp(date_to.replace(tzinfo=None)))
     period_df = store[mask].drop(columns="_dt")
 
     # --- Сводки за период ---
