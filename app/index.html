@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Отчёт по контролю — СИБУР</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ЭКРАН ВХОДА -->
+<div id="login-screen" class="screen">
+  <div class="login-card">
+    <div class="brand-strip"></div>
+    <h1>Отчёт по контролю</h1>
+    <p class="login-sub">Введите табельный номер и персональный код</p>
+    <input id="tab-number" type="text" inputmode="numeric" placeholder="Табельный номер" autocomplete="off">
+    <input id="code" type="password" inputmode="numeric" placeholder="Код" autocomplete="off">
+    <button id="login-btn">Войти</button>
+    <p id="login-msg"></p>
+  </div>
+</div>
+
+<!-- ЭКРАН ОТЧЁТА -->
+<div id="report-screen" class="screen" style="display:none;">
+  <header class="topbar">
+    <div class="topbar-title">
+      <div class="brand-mark"><span></span><span></span><span></span></div>
+      <div>
+        <div class="topbar-name">Отчёт по контролю</div>
+        <div class="topbar-hello">Здравствуйте, <b id="hello-name"></b></div>
+      </div>
+    </div>
+    <button id="download-btn" class="btn btn-ghost">Скачать базу (xlsx)</button>
+  </header>
+
+  <section class="filter-bar">
+    <label>С <input type="date" id="date-from"></label>
+    <label>По <input type="date" id="date-to"></label>
+    <button id="refresh-btn" class="btn btn-primary">Обновить</button>
+  </section>
+
+  <main class="content">
+    <section class="panel">
+      <h2>Проведено фактически по видам контроля</h2>
+      <div class="chart-wrap"><canvas id="chart-fact"></canvas></div>
+      <div id="fact-table-box"></div>
+    </section>
+
+    <section class="panel">
+      <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
+      <div class="chart-wrap"><canvas id="chart-surnames"></canvas></div>
+      <div id="surname-table-box"></div>
+    </section>
+  </main>
+
+  <footer class="footer">Данные обновляются воркфлоу GitHub по расписанию (23:00 по Казани) и после каждого ручного запуска</footer>
+</div>
+
+<script src="config.js"></script>
+<script src="utils.js"></script>
+<script src="login.js"></script>
+<script src="main.js"></script>
+<script>
+  // Период по умолчанию — текущий месяц
+  const r = monthRange();
+  document.getElementById("date-from").value = r.from;
+  document.getElementById("date-to").value = r.to;
+</script>
+</body>
+</html>
