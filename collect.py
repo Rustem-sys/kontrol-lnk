@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Сбор отчётов из чата MAX -> накапливающая база data.xlsx (GitHub Actions).
-Парсер перенесён из рабочего Colab-ноутбука один в один.
+"""Сбор отчётов из чата MAX -> база data.xlsx (GitHub Actions).
+Каждый прогон пересобирает данные из всей доступной истории чата заново.
+Из накопленной базы сохраняются только записи старше самой ранней даты,
+которую отдал API (за пределами его памяти).
 
 Два слоя данных:
 - «Детально» / «Фамилия x Контроль» — зачёт каждому участнику (совместная
@@ -8,7 +10,6 @@
 - «Факт детально» / «Факт по видам контроля» — сколько контроля проведено
   фактически (совместная запись считается один раз)."""
 
-import json
 import os
 import re
 import difflib
@@ -23,7 +24,6 @@ TOKEN = os.environ.get("MAX_TOKEN", "")
 CHAT_ID = os.environ.get("MAX_CHAT_ID", "")
 H = {"Authorization": TOKEN}
 
-STATE_FILE = "processed.json"   # какие сообщения уже разобраны
 XLSX_FILE = "data.xlsx"
 
 DEBUG_RAW = False    # True — печатать текст каждого сообщения (для сверки)
@@ -409,17 +409,6 @@ def parse_text(full_text):
 def collect_text(message):
     return (message.get("body", {}) or {}).get("text", "") or ""
 
-# ---------------- СОСТОЯНИЕ (защита от дублей между прогонами) ----------------
-def load_state():
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
-
-def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1)
-
 # ---------------- ПЕРИОД ОТЧЁТА ----------------
 def parse_date(s):
     """Понимает и ДД.ММ.ГГГГ, и ММ.ДД.ГГГГ: если одно из чисел больше 12,
@@ -482,29 +471,29 @@ def fetch_history(chat_id, max_pages=50, page_size=100):
             break
     return all_msgs
 
-# ---------------- НАКОПЛЕННАЯ БАЗА ----------------
-def load_store():
-    """Читает накопленную базу (оба слоя). Если файла нет или он старого
-    формата (нет листа «Детально») — архивирует и начинает заново."""
+# ---------------- НАКОПЛЕННАЯ БАЗА (старый хвост за пределами памяти API) ----------------
+def load_old_store():
+    """Читает старую базу. Возвращает (detail, fact, формат_ок)."""
     empty_detail = pd.DataFrame(columns=DETAIL_COLS)
     empty_fact = pd.DataFrame(columns=FACT_COLS)
-    if os.path.exists(XLSX_FILE):
-        try:
-            xls = pd.ExcelFile(XLSX_FILE)
-            if "Детально" in xls.sheet_names:
-                df = pd.read_excel(xls, sheet_name="Детально")
-                print("Загружена накопленная база:", len(df), "строк")
-                fact = empty_fact
-                if "Факт детально" in xls.sheet_names:
-                    fact = pd.read_excel(xls, sheet_name="Факт детально")
-                    print("Загружен слой факта:", len(fact), "строк")
-                return df, fact
+    if not os.path.exists(XLSX_FILE):
+        return empty_detail, empty_fact, False
+    try:
+        xls = pd.ExcelFile(XLSX_FILE)
+        if "Детально" not in xls.sheet_names:
             print("В data.xlsx нет листа «Детально» (старый формат).",
-                  "Старый файл сохранён как data_old.xlsx, база начинается заново.")
+                  "Старый файл сохранён как data_old.xlsx.")
             os.replace(XLSX_FILE, "data_old.xlsx")
-        except Exception as e:
-            print("Не удалось прочитать старую базу:", e)
-    return empty_detail, empty_fact
+            return empty_detail, empty_fact, False
+        df = pd.read_excel(xls, sheet_name="Детально")
+        fact = empty_fact
+        if "Факт детально" in xls.sheet_names:
+            fact = pd.read_excel(xls, sheet_name="Факт детально")
+        print("Прочитана старая база:", len(df), "зачётных /", len(fact), "фактических")
+        return df, fact, True
+    except Exception as e:
+        print("Не удалось прочитать старую базу:", e)
+        return empty_detail, empty_fact, False
 
 # ---------------- MAIN ----------------
 def main():
@@ -517,25 +506,19 @@ def main():
     ts_from = int(date_from.timestamp() * 1000)
     ts_to = int(date_to.timestamp() * 1000)
 
-    seen_old = set(load_state())
-
     messages = fetch_history(CHAT_ID)
     print("Получено сообщений из истории:", len(messages))
     if messages:
+        oldest_ts = min(m["timestamp"] for m in messages)
         print("Диапазон истории (что отдал API):",
-              datetime.fromtimestamp(min(m["timestamp"] for m in messages) / 1000, MSK),
+              datetime.fromtimestamp(oldest_ts / 1000, MSK),
               "-",
               datetime.fromtimestamp(max(m["timestamp"] for m in messages) / 1000, MSK))
 
     new_rows = []
     fact_rows = []
-    seen_now = []
 
     for m in messages:
-        mid = (m.get("body", {}) or {}).get("mid")
-        if mid and mid in seen_old:
-            continue
-
         text = collect_text(m)
         if not text:
             continue
@@ -601,17 +584,28 @@ def main():
             if DEBUG_CONCL and qty and in_period:
                 print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M})")
 
-        if mid:
-            seen_now.append(mid)
-            seen_old.add(mid)
+    print("Разобрано строк (зачёт):", len(new_rows))
+    print("Записей факта (совместные — один раз):", len(fact_rows))
 
-    print("Новых разобранных строк (зачёт):", len(new_rows))
-    print("Новых записей факта (совместные — один раз):", len(fact_rows))
-    if seen_now:
-        save_state(sorted(set(load_state()) | set(seen_now)))
+    # --- Пересборка базы: старый хвост (до начала истории API) + свежий разбор ---
+    store, fact_store, ok_format = load_old_store()
+    cutoff = None
+    if messages:
+        oldest_ts = min(m["timestamp"] for m in messages)
+        cutoff = datetime.fromtimestamp(oldest_ts / 1000, MSK).strftime("%d.%m.%Y")
 
-    # --- Накопление базы ---
-    store, fact_store = load_store()
+    if cutoff is not None and ok_format and not store.empty:
+        keep = pd.to_datetime(store["Дата"], format="%d.%m.%Y", errors="coerce") \
+              < pd.Timestamp(cutoff)
+        dropped = len(store) - int(keep.sum())
+        store = store[keep]
+        print("Из старой базы оставлено строк:", len(store),
+              "| удалено (покрыто свежим разбором):", dropped)
+    if cutoff is not None and ok_format and not fact_store.empty:
+        keep_f = pd.to_datetime(fact_store["Дата"], format="%d.%m.%Y",
+                                errors="coerce") < pd.Timestamp(cutoff)
+        fact_store = fact_store[keep_f]
+
     df_new = pd.DataFrame(new_rows)
     if not df_new.empty:
         store = pd.concat([store, df_new], ignore_index=True)
