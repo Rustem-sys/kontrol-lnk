@@ -8,7 +8,12 @@
 - «Детально» / «Фамилия x Контроль» — зачёт каждому участнику (совместная
   работа засчитывается каждому);
 - «Факт детально» / «Факт по видам контроля» — сколько контроля проведено
-  фактически (совместная запись считается один раз)."""
+  фактически (совместная запись считается один раз).
+
+Формат заключений поддерживается в двух видах:
+- старый:  «Заключений выдано: 5» — на все фамилии сообщения;
+- новый:   «Заключение выдано: Сафин М.Ф.: 1» — на фамилию из строки.
+"""
 
 import os
 import re
@@ -59,8 +64,13 @@ methods_alt = "|".join(METHODS)
 METHOD_PAT = r"(?<![А-Яа-яA-Za-z])(" + methods_alt + r")(?![а-яё])"
 METHOD_STRIP_RE = re.compile(METHOD_PAT, re.IGNORECASE)
 
-CONCL_RE = re.compile(
-    r"заключ[а-яё]*\s*(?:выдан[а-яё]*|оформлен[а-яё]*)?\s*[:\-–—]?\s*(\d+(?:[.,]\d+)?)",
+# Строка «Заключение выдано: Сафин М.Ф.: 1» / «Заключений выдано: 5».
+# Имя между глаголом и числом — необязательная группа.
+CONCL_LINE_RE = re.compile(
+    r"заключ[а-яё]*\s*(?:выдан[а-яё]*|оформлен[а-яё]*)?"
+    r"\s*[:\-–—]?\s*"
+    r"(?:([^:\n]{2,60}?)\s*[:\-–—]\s*)?"
+    r"(\d+(?:[.,]\d+)?)",
     re.IGNORECASE
 )
 
@@ -76,6 +86,8 @@ NUM_RE = re.compile(
 )
 
 RAZ_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*раз(?:а|ов)?(?![а-яё])", re.IGNORECASE)
+
+SECTION_RE = re.compile(r"^-{2,}$")   # разделитель «---» между блоками
 
 def inside_parens(s, pos):
     o, c = s.rfind("(", 0, pos), s.rfind(")", 0, pos)
@@ -360,16 +372,53 @@ def extract_items(line, orphan_in=None, carry_pending=None):
     return items, orphan_out, pending
 
 def parse_text(full_text):
-    """Разбор сообщения на блоки по фамилиям."""
+    """Разбор сообщения на блоки по фамилиям.
+
+    Новый формат: блоки разделены строкой «---», а заключение идёт отдельной
+    строкой с фамилией — «Заключение выдано: Сафин М.Ф.: 1». Заключение
+    привязывается к фамилии из этой строки; если фамилии нет — к текущему
+    блоку; если и блока нет — ко всем фамилиям сообщения (старое поведение).
+    """
     lines = [l.strip() for l in (full_text or "").splitlines() if l.strip()]
-    blocks = []
-    cur_labels, cur_items, orphan, carry = None, [], [], None
+    blocks = []          # (labels, items)
+    concl_events = []    # (labels, qty) — с привязкой к фамилии
+    unnamed_concl = 0.0  # заключения без имени и без контекста
+
+    cur_labels, cur_items = None, []
+    orphan, carry = [], None
+
+    def flush():
+        nonlocal cur_labels, cur_items
+        if cur_labels is not None:
+            blocks.append((cur_labels, cur_items))
+        cur_labels, cur_items = None, []
 
     for l in lines:
+        # Разделитель между блоками: «---»
+        if SECTION_RE.fullmatch(l):
+            flush()
+            orphan, carry = [], None
+            continue
+
+        # Строка-заключение: «Заключение выдано: Фамилия И.О.: N»
+        cm = CONCL_LINE_RE.search(l)
+        if cm:
+            name_part = (cm.group(1) or "").strip()
+            qty = float(cm.group(2).replace(",", "."))
+            labels = find_surnames(name_part) if name_part else []
+            if not labels and cur_labels:
+                labels = list(cur_labels)
+            if labels:
+                concl_events.append((labels, qty))
+            else:
+                unnamed_concl += qty
+            if DEBUG_CONCL:
+                print(f"  [DEBUG] заключение: {name_part!r} -> {labels} x{qty:g}")
+            continue
+
         names = find_surnames(l)
         if names:
-            if cur_labels is not None:
-                blocks.append((cur_labels, cur_items))
+            flush()
             cur_labels, cur_items = names, []
             it, new_orph, carry = extract_items(l, [], None)
             cur_items.extend(it)
@@ -383,26 +432,16 @@ def parse_text(full_text):
         elif re.search(METHOD_PAT, l, re.IGNORECASE):
             orphan = []
 
-    if cur_labels is not None:
-        blocks.append((cur_labels, cur_items))
+    flush()
 
-    all_concl = CONCL_RE.findall(full_text)
-    total_concl = sum(float(m.replace(",", ".")) for m in all_concl)
-
-    if DEBUG_CONCL and total_concl > 0:
-        print(f"  [DEBUG] заключений в сообщении: {all_concl} -> сумма {total_concl:g}")
-
-    concl_events = []
-    if total_concl > 0:
-        if blocks:
-            all_labels = []
-            for labels, _ in blocks:
-                for label in labels:
-                    if label not in all_labels:
-                        all_labels.append(label)
-            concl_events.append((all_labels, total_concl))
-        else:
-            concl_events.append((None, total_concl))
+    # Заключения без фамилии в строке — на все фамилии сообщения (старый формат)
+    if unnamed_concl > 0:
+        all_labels = []
+        for labels, _ in blocks:
+            for label in labels:
+                if label not in all_labels:
+                    all_labels.append(label)
+        concl_events.append((all_labels if all_labels else None, unnamed_concl))
 
     return blocks, concl_events
 
@@ -582,7 +621,7 @@ def main():
                               "Участников": len(labels) if labels else 0,
                               "Текст": text[:150]})
             if DEBUG_CONCL and qty and in_period:
-                print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M})")
+                print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M}) -> {labels}")
 
     print("Разобрано строк (зачёт):", len(new_rows))
     print("Записей факта (совместные — один раз):", len(fact_rows))
