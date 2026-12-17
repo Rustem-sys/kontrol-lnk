@@ -430,7 +430,6 @@ def resolve_period():
         first_prev = last_prev.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         return first_prev, last_prev.replace(hour=23, minute=59, second=59), \
                f"прошлый месяц {first_prev:%m.%Y}"
-    # месяц по умолчанию: с начала текущего
     first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     return first, now, f"текущий месяц с {first:%d.%m.%Y}"
 
@@ -465,9 +464,18 @@ def fetch_history(chat_id, max_pages=50, page_size=100):
 
 # ---------------- НАКОПЛЕННАЯ БАЗА ----------------
 def load_store():
+    """Читает накопленную базу. Если файла нет или он старого формата
+    (нет листа «Детально») — откладывает его в архив и начинает заново."""
     if os.path.exists(XLSX_FILE):
         try:
-            return pd.read_excel(XLSX_FILE, sheet_name="Детально")
+            xls = pd.ExcelFile(XLSX_FILE)
+            if "Детально" in xls.sheet_names:
+                df = pd.read_excel(xls, sheet_name="Детально")
+                print("Загружена накопленная база:", len(df), "строк")
+                return df
+            print("В data.xlsx нет листа «Детально» (старый формат).",
+                  "Старый файл сохранён как data_old.xlsx, база начинается заново.")
+            os.replace(XLSX_FILE, "data_old.xlsx")
         except Exception as e:
             print("Не удалось прочитать старую базу:", e)
     return pd.DataFrame(columns=["Фамилия", "Вид контроля", "Дата",
@@ -481,8 +489,6 @@ def main():
 
     date_from, date_to, period_label = resolve_period()
     print("Период отчёта:", period_label)
-    ts_from = int(date_from.timestamp() * 1000)
-    ts_to = int(date_to.timestamp() * 1000)
 
     seen_old = set(load_state())
 
@@ -554,7 +560,7 @@ def main():
 
     print("Новых разобранных строк:", len(new_rows))
     if seen_now:
-        save_state(sorted(seen_old))
+        save_state(sorted(set(load_state()) | set(seen_now)))
 
     # --- Накопление базы: старое «Детально» + новые строки ---
     store = load_store()
@@ -565,7 +571,6 @@ def main():
         print("База пуста — нечего сохранять.")
         return
 
-    # Дата как строка «ДД.ММ.ГГГГ» — для сортировки сравним через datetime
     store = store.sort_values(["Дата", "Время"], ignore_index=True)
 
     # --- Отбор за период ---
@@ -606,8 +611,7 @@ def main():
 
     # --- Запись базы и дашборда ---
     with pd.ExcelWriter(XLSX_FILE, engine="openpyxl") as writer:
-        store.drop(columns=[c for c in ["_dt"] if c in store.columns]) \
-             .to_excel(writer, sheet_name="Детально", index=False)
+        store.to_excel(writer, sheet_name="Детально", index=False)
 
         if not pivot.empty:
             pivot.reset_index().to_excel(writer, sheet_name="Фамилия x Контроль",
@@ -668,5 +672,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
