@@ -7,7 +7,7 @@ import os, json, re, requests, pandas as pd
 from datetime import datetime, timedelta, timezone
 
 MSK = timezone(timedelta(hours=3))
-BASE = "https://botapi.max.ru"
+BASE = "https://platform-api2.max.ru"
 TOKEN = os.environ.get("MAX_TOKEN", "")
 CHAT_ID = os.environ.get("MAX_CHAT_ID", "")
 
@@ -26,7 +26,7 @@ def fetch_messages(date_from, date_to):
         "from": int(date_from.timestamp()),
         "to": int(date_to.timestamp()),
         "limit": 200,
-    }, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=60)
+        }, headers={"Authorization": TOKEN}, timeout=60)
     r.raise_for_status()
     data = r.json()
     return data.get("messages", data if isinstance(data, list) else [])
