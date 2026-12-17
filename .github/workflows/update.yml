@@ -51,10 +51,12 @@ jobs:
         env:
           MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
           MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
+          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
           REPORT_PERIOD: ${{ github.event.inputs.period || 'month' }}
           DATE_FROM: ${{ github.event.inputs.date_from || '' }}
           DATE_TO: ${{ github.event.inputs.date_to || '' }}
         run: python collect.py
+
 
       - name: Сохранить data.xlsx в репозиторий
         run: |
