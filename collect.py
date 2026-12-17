@@ -10,9 +10,10 @@
 - «Факт детально» / «Факт по видам контроля» — сколько контроля проведено
   фактически (совместная запись считается один раз).
 
-Плюс «Норма выработка»: по каждому виду контроля количество объектов
-умножается на норму (чел·час на 1 измерение, экспертно) и на итоговый
-корректирующий коэффициент; итоги по всем методам — в одной таблице."""
+Отдельный слой «Норма выработка» — чел·час по фамилиям:
+количество объектов контроля × норма на измерение 1 специалистом ЭКСПЕРТНО
+(чел·час) × итоговый корректирующий коэффициент. Учитываются все методы.
+"""
 
 import os
 import re
@@ -56,7 +57,7 @@ FUZZY_THRESHOLD = 0.8
 MSK = timezone(timedelta(hours=3))
 
 # ---------------- МЕТОДЫ КОНТРОЛЯ ----------------
-METHODS = ["ВИК", "ПВК", "МПД", "ПМД", "УЗК", "УЗД", "УЗТ", "МПК", "МИ",
+METHODS = ["ВИК", "ПВК", "МПД", "ПМД", "УЗК", "УЗД", "УЗТ", "МПК", "МИ", "МКК",
            "СА", "ЦАН", "ПЦА", "ВД", "РК", "УФК", "ЦД", "ТВ", "МГ"]
 
 methods_alt = "|".join(METHODS)
@@ -69,12 +70,12 @@ CONCL_RE = re.compile(
 )
 
 # Строка заключения: «Заключение выдано: Сафин М.Ф.: 1»
+# Хвост после «заключение ... выдано:» содержит фамилии и число в конце.
 CONCL_LINE_RE = re.compile(
-    r"^\s*заключ[а-яё]*\s*(?:выдан[а-яё]*|оформлен[а-яё]*)?\s*[:\-–—]?\s*(?P<rest>.+)$",
+    r"^\s*заключ[а-яё]*\s*(?:выдан[а-яё]*|оформлен[а-яё]*)?\s*[:\-–—]?\s*(.*)$",
     re.IGNORECASE
 )
-DASH_LINE_RE = re.compile(r"^[-–—_]{2,}\s*$")
-CONCL_NUM_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
+CONCL_TAIL_NUM_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*$")
 
 NUM_RE = re.compile(
     r"(?<![\wА-Яа-яA-Za-z/№.])(\d+(?:[.,]\d+)?)"
@@ -126,7 +127,26 @@ UNIT_HINT_RE = re.compile(
 
 LIST_BRACKET_RE = re.compile(r"^\s*\(([^()]*,[^()]*)\)")
 
-ALIAS = {"ЦД": "ПВК", "УЗД": "УЗК"}
+ALIAS = {"ЦД": "ПВК", "УЗД": "УЗК", "ПМД": "МПК"}
+
+# ---------------- НОРМЫ ВЫРАБОТКИ ----------------
+# (норма на измерение 1 специалистом ЭКСПЕРТНО, чел·час; корр. коэффициент)
+NORMS = {
+    "УЗТ":        (0.020, 2.399),
+    "ПВК":        (0.367, 2.329),
+    "СА":         (0.030, 1.076),
+    "УЗК":        (0.650, 2.399),
+    "УЗК стыков": (0.650, 2.399),
+    "МИ":         (1.020, 1.507),
+    "ТВ":         (0.060, 1.076),
+    "МГ":         (1.500, 1.076),
+    "РК":         (1.000, 2.399),
+    "ВИК":        (0.100, 2.329),
+    "МПК":        (0.330, 2.189),
+    "МПД":        (0.330, 2.189),
+    "МКК":        (4.000, 1.076),
+    "Заключений": (0.330, 1.100),
+}
 
 def classify_unit(u, method):
     if not u:
@@ -165,59 +185,8 @@ def apply_item(items, method, unit, qty):
     else:
         items.append((method_label(method, unit), qty))
 
-COLUMN_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
-                "ПВК", "МПК", "МИ", "СА", "ТВ", "МГ", "Заключений"]
-
-# ---------------- НОРМЫ ВЫРАБОТКИ (чел·час на 1 ед. измерения) ----------------
-# (норма на проведение измерения 1 специалистом ЭКСПЕРТНО, чел*час;
-#  итоговый корректирующий коэффициент)
-NORMS = {
-    "УЗТ":        (0.020, 2.399),
-    "ПВК":        (0.367, 2.329),
-    "СА":         (2.00,  1.076),
-    "УЗК":        (0.65,  2.399),
-    "УЗК стыков": (0.65,  2.399),
-    "МИ":         (1.02,  1.507),
-    "ТВ":         (0.06,  1.076),
-    "МГ":         (1.50,  1.076),
-    "РК":         (1.00,  2.399),
-    "ВИК":        (0.10,  2.329),
-    "МПК":        (0.33,  2.189),
-    "МПД":        (0.33,  2.189),   # МПК(МПД) — один вид работ
-    "ПМД":        (0.33,  2.189),   # принят как МПК(МПД) — уточните при необходимости
-    "Заключений": (0.33,  1.100),
-}
-# Без нормы (в чел·час не попадут, скрипт предупредит): ЦАН, ПЦА, ВД, УФК
-
-def labor_summary(period_df):
-    """Трудоёмкость = Количество x Норма x Коэффициент по всем методам.
-    Возвращает (таблица Фамилия x метод + ИТОГО + строка ВСЕГО,
-    общий итог, список методов без нормы)."""
-    if period_df.empty:
-        return pd.DataFrame(), 0.0, []
-    df = period_df.copy()
-    pairs = df["Вид контроля"].map(lambda m: NORMS.get(m, (None, None)))
-    df["Норма"] = [p[0] for p in pairs]
-    df["Коэфф"] = [p[1] for p in pairs]
-    missing = sorted(set(df.loc[df["Норма"].isna(), "Вид контроля"]))
-    if missing:
-        print("ВНИМАНИЕ: для методов нет нормы (не вошли в чел·час):",
-              ", ".join(missing))
-        df = df[df["Норма"].notna()]
-    if df.empty:
-        return pd.DataFrame(), 0.0, missing
-    df["Чел·час"] = df["Количество"] * df["Норма"] * df["Коэфф"]
-    df["Фамилия"] = df["Фамилия"].replace("", "Без фамилии")
-    pivot = df.pivot_table(index="Фамилия", columns="Вид контроля",
-                           values="Чел·час", aggfunc="sum", fill_value=0)
-    cols = [c for c in COLUMN_ORDER if c in pivot.columns]
-    cols += sorted(c for c in pivot.columns if c not in COLUMN_ORDER)
-    pivot = pivot[cols]
-    pivot["ИТОГО"] = pivot.sum(axis=1)
-    pivot = pivot.sort_values("ИТОГО", ascending=False)
-    total = float(pivot["ИТОГО"].sum())
-    pivot.loc["ВСЕГО"] = pivot.sum(axis=0)
-    return pivot, total, missing
+COLUMN_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ", "МИ", "МКК",
+                "ПВК", "МПК", "СА", "ТВ", "МГ", "Заключений"]
 
 # ---------------- ПОИСК ФАМИЛИЙ ----------------
 def norm(s):
@@ -422,51 +391,41 @@ def extract_items(line, orphan_in=None, carry_pending=None):
 
     return items, orphan_out, pending
 
-def parse_concl_line(line):
-    """Строка вида «Заключение выдано: Сафин М.Ф.: 1».
-    Возвращает (labels, qty) или (None, None), если это не строка заключения."""
-    m = CONCL_LINE_RE.match(line)
-    if not m:
-        return None, None
-    rest = m.group("rest")
-    nm = CONCL_NUM_RE.search(rest)
-    if not nm:
-        return None, None
-    qty = float(nm.group(1).replace(",", "."))
-    labels = find_surnames(rest)
-    return labels, qty
-
 def parse_text(full_text):
-    """Разбор сообщения на блоки по фамилиям."""
+    """Разбор сообщения на блоки по фамилиям.
+
+    Строки заключений («Заключение выдано: Сафин М.Ф.: 1») разбираются
+    отдельно: фамилии берутся из самой строки, число — в конце строки.
+    Разделитель «---» сбрасывает перенос методов на следующую строку.
+    """
     lines = [l.strip() for l in (full_text or "").splitlines() if l.strip()]
     blocks = []
-    cur_labels, cur_items = None, []
-    orphan, carry = [], None
-    all_concl_events = []
+    concl_events = []
+    cur_labels, cur_items, orphan, carry = None, [], [], None
 
     for l in lines:
-        # --- разделитель блоков ---
-        if DASH_LINE_RE.match(l):
-            if cur_labels is not None:
-                blocks.append((cur_labels, cur_items))
-            cur_labels, cur_items = None, []
-            orphan, carry = [], None
+        # Разделитель — сброс «висящих» методов и сирот
+        if re.fullmatch(r"[-–—=_*\s]+", l):
+            carry, orphan = None, []
             continue
 
-        # --- строка заключения (приоритетнее поиска фамилий) ---
-        labels_c, qty_c = parse_concl_line(l)
-        if labels_c is not None or (CONCL_LINE_RE.match(l) and qty_c is None):
-            if labels_c is None:
-                # старый формат без фамилии: берём текущий блок или всех
-                if CONCL_LINE_RE.match(l) and qty_c is None:
-                    continue  # строка «заключение…», но числа нет — пропускаем
-            if labels_c:
-                all_concl_events.append((labels_c, qty_c))
-            elif cur_labels is not None:
-                all_concl_events.append((cur_labels, qty_c))
-            else:
-                all_concl_events.append((None, qty_c))
-            continue
+        # Строка заключения
+        mc = CONCL_LINE_RE.match(l)
+        if mc:
+            tail = mc.group(1)
+            qm = CONCL_TAIL_NUM_RE.search(tail)
+            if qm:
+                qty = float(qm.group(1).replace(",", "."))
+                labels = find_surnames(tail)
+                if labels:
+                    concl_events.append((labels, qty))
+                else:
+                    concl_events.append((None, qty))
+                if DEBUG_CONCL:
+                    who = ", ".join(labels) if labels else "все фамилии сообщения"
+                    print(f"  [DEBUG] заключение: {who} +{qty:g}")
+                continue
+            # числа в строке нет — разбираем как обычную строку
 
         names = find_surnames(l)
         if names:
@@ -479,8 +438,7 @@ def parse_text(full_text):
             continue
 
         it, new_orph, carry = extract_items(l, orphan, carry)
-        if cur_labels is not None:
-            cur_items.extend(it)
+        cur_items.extend(it)
         if new_orph:
             orphan = new_orph
         elif re.search(METHOD_PAT, l, re.IGNORECASE):
@@ -489,32 +447,22 @@ def parse_text(full_text):
     if cur_labels is not None:
         blocks.append((cur_labels, cur_items))
 
-    concl_events = []
-    if all_concl_events:
-        # склеиваем события с одинаковым набором фамилий
-        merged = {}
-        order = []
-        for labels, qty in all_concl_events:
-            key = tuple(labels) if labels else None
-            if key not in merged:
-                merged[key] = [labels, 0.0]
-                order.append(key)
-            merged[key][1] += qty
-        # строки «старого формата» без фамилий относим ко всем фамилиям сообщения
-        all_labels = []
-        for labels, _ in blocks:
-            for label in labels:
-                if label not in all_labels:
-                    all_labels.append(label)
-        for key in order:
-            labels, qty = merged[key]
-            if labels is None and qty > 0:
-                if all_labels:
-                    concl_events.append((all_labels, qty))
-                else:
-                    concl_events.append((None, qty))
-            elif labels:
-                concl_events.append((labels, qty))
+    # Фолбэк: заключения без строки «заключение ... выдано» — по всему тексту
+    if not concl_events:
+        all_concl = CONCL_RE.findall(full_text)
+        total_concl = sum(float(m.replace(",", ".")) for m in all_concl)
+        if total_concl > 0:
+            if blocks:
+                all_labels = []
+                for labels, _ in blocks:
+                    for label in labels:
+                        if label not in all_labels:
+                            all_labels.append(label)
+                concl_events.append((all_labels, total_concl))
+            else:
+                concl_events.append((None, total_concl))
+            if DEBUG_CONCL:
+                print(f"  [DEBUG] заключений (фолбэк): сумма {total_concl:g}")
 
     return blocks, concl_events
 
@@ -785,8 +733,38 @@ def main():
     else:
         by_surname = pd.DataFrame()
 
-    # --- Норма выработка: чел·час по всем методам ---
-    labor_pivot, labor_total, labor_missing = labor_summary(period_df)
+    # --- Норма выработка: чел·час = количество × норма × коэффициент ---
+    if not period_df.empty:
+        norm_missing = sorted(set(period_df["Вид контроля"]) - set(NORMS))
+        if norm_missing:
+            print("ВНИМАНИЕ: нет норм для методов (в чел·час не войдут):",
+                  ", ".join(norm_missing))
+        nr = period_df.copy()
+        nr["Фамилия"] = nr["Фамилия"].replace("", "Без фамилии")
+        nr["_норма"] = nr["Вид контроля"].map(
+            lambda m: NORMS.get(m, (None, None))[0])
+        nr = nr[nr["_норма"].notna()]
+        nr["_коэфф"] = nr["Вид контроля"].map(lambda m: NORMS[m][1])
+        nr["чел·час"] = (nr["Количество"] * nr["_норма"] * nr["_коэфф"]).round(3)
+        if not nr.empty:
+            norm_pivot = nr.pivot_table(index="Фамилия", columns="Вид контроля",
+                                        values="чел·час", aggfunc="sum",
+                                        fill_value=0.0)
+        else:
+            norm_pivot = pd.DataFrame()
+    else:
+        norm_pivot = pd.DataFrame()
+
+    if not norm_pivot.empty:
+        cols_n = [c for c in COLUMN_ORDER if c in norm_pivot.columns]
+        cols_n += sorted(c for c in norm_pivot.columns if c not in COLUMN_ORDER)
+        norm_pivot = norm_pivot[cols_n].round(3)
+        norm_pivot["ИТОГО"] = norm_pivot.sum(axis=1).round(3)
+        norm_pivot = norm_pivot.sort_values("ИТОГО", ascending=False)
+        norm_pivot.loc["ВСЕГО"] = norm_pivot.sum(axis=0).round(3)
+        norm_total = float(norm_pivot.loc["ВСЕГО", "ИТОГО"])
+    else:
+        norm_total = 0.0
 
     # --- Запись базы и дашборда ---
     with pd.ExcelWriter(XLSX_FILE, engine="openpyxl") as writer:
@@ -805,9 +783,9 @@ def main():
         if not by_surname.empty:
             by_surname.reset_index().to_excel(writer, sheet_name="По фамилиям",
                                               index=False)
-        if not labor_pivot.empty:
-            labor_out = labor_pivot.round(3).reset_index()
-            labor_out.to_excel(writer, sheet_name="Норма выработка", index=False)
+        if not norm_pivot.empty:
+            norm_pivot.reset_index().to_excel(writer, sheet_name="Норма выработка",
+                                              index=False)
 
         book = writer.book
         ws_d = book.create_sheet("Дашборд")
@@ -844,21 +822,22 @@ def main():
             ch2.legend = None
             ws_d.add_chart(ch2, "B26")
 
-        if not labor_pivot.empty:
-            ws_l = writer.sheets["Норма выработка"]
+        if not norm_pivot.empty:
+            ws_d["B47"] = f"Норма выработка всего: {norm_total:.2f} чел·час"
+            ws_n = writer.sheets["Норма выработка"]
             ch3 = BarChart()
             ch3.type = "col"
             ch3.title = f"Норма выработка, чел·час по фамилиям ({period_label})"
             ch3.height, ch3.width = 10, 22
-            data3 = Reference(ws_l, min_col=len(labor_pivot.columns) + 1,
-                              min_row=1, max_row=len(labor_pivot))
-            cats3 = Reference(ws_l, min_col=1, min_row=2,
-                              max_row=len(labor_pivot))
+            # последняя строка листа — «ВСЕГО», в диаграмму не включаем
+            data3 = Reference(ws_n, min_col=len(norm_pivot.columns) + 1,
+                              min_row=1, max_row=len(norm_pivot))
+            cats3 = Reference(ws_n, min_col=1, min_row=2,
+                              max_row=len(norm_pivot))
             ch3.add_data(data3, titles_from_data=True)
             ch3.set_categories(cats3)
             ch3.legend = None
-            ws_d.add_chart(ch3, "B48")
-            ws_d["B74"] = f"Итого норма выработка за период: {labor_total:.3f} чел·час"
+            ws_d.add_chart(ch3, "B49")
 
     print()
     print("ФАКТИЧЕСКИ ПРОВЕДЕНО по видам контроля (совместные — один раз):")
@@ -871,13 +850,11 @@ def main():
     if not by_surname.empty:
         print(by_surname.to_string())
         print()
-    print("НОРМА ВЫРАБОТКА (чел·час) за период, по всем методам:")
-    if not labor_pivot.empty:
-        print(labor_pivot.round(3).to_string())
-        print("Итого чел·час:", round(labor_total, 3))
-    else:
-        print("  нет данных (возможно, методы без нормы не учтены)")
-    print()
+    print("НОРМА ВЫРАБОТКА, чел·час (количество × норма × коэффициент):")
+    if not norm_pivot.empty:
+        print(norm_pivot.to_string())
+        print(f"ИТОГО чел·час за период: {norm_total:.2f}")
+        print()
     print("Всего строк в накопленной базе:", len(store),
           "| факт:", len(fact_store))
     print("Файл", XLSX_FILE, "готов. Период:", period_label)
