@@ -1,182 +1,672 @@
 # -*- coding: utf-8 -*-
-"""Сбор отчётов из чата MAX -> data.xlsx (GitHub Actions)."""
+"""Сбор отчётов из чата MAX -> накапливающая база data.xlsx (GitHub Actions).
+Парсер перенесён из рабочего Colab-ноутбука один в один."""
 
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+import difflib
+from datetime import datetime, timezone, timedelta
 
 import requests
-from openpyxl import Workbook
+import pandas as pd
+from openpyxl.chart import BarChart, Reference
 
-BASE = "https://platform-api2.max.ru"
+API = "https://platform-api2.max.ru"
 TOKEN = os.environ.get("MAX_TOKEN", "")
 CHAT_ID = os.environ.get("MAX_CHAT_ID", "")
+H = {"Authorization": TOKEN}
 
 STATE_FILE = "processed.json"   # какие сообщения уже разобраны
 XLSX_FILE = "data.xlsx"
 
-DAYS_BACK = 30                  # глубина истории, дней
+DEBUG_RAW = False    # True — печатать текст каждого сообщения (для сверки)
+DEBUG_CONCL = False  # True — печатать, сколько заключений найдено
 
-# Виды контроля в порядке вывода в сводке
-METHODS = ["ВИК", "ПВК", "УЗК", "УЗТ", "РК", "МПК", "СА", "ТВ", "МГ"]
+# Параметры периода (задаются в workflow_dispatch или env)
+REPORT_PERIOD = os.environ.get("REPORT_PERIOD", "month")   # month / prev / all
+DATE_FROM_ARG = os.environ.get("DATE_FROM", "")            # ДД.ММ.ГГГГ
+DATE_TO_ARG = os.environ.get("DATE_TO", "")                # ДД.ММ.ГГГГ
 
+# ---------------- БАЗА ФАМИЛИЙ ----------------
+SURNAMES = [
+    "Салахов", "Абдуллин", "Арифуллин", "Аскаров", "Ахметзянова",
+    "Евстафьев", "Зарипова", "Зименкова", "Калачев", "Кедров",
+    "Косенков", "Мазитов", "Миронов", "Мухамедзянова", "Петров",
+    "Сафин", "Степанов", "Хадеева", "Хаметсафина", "Шустов",
+]
 
+FUZZY_THRESHOLD = 0.8
+
+MSK = timezone(timedelta(hours=3))
+
+# ---------------- МЕТОДЫ КОНТРОЛЯ ----------------
+METHODS = ["ВИК", "ПВК", "МПД", "ПМД", "УЗК", "УЗД", "УЗТ", "МПК",
+           "СА", "ЦАН", "ПЦА", "ВД", "РК", "УФК", "ЦД", "ТВ", "МГ"]
+KNOWN = {"ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
+         "ПВК", "МПК", "СА", "ТВ", "МГ"}
+
+methods_alt = "|".join(METHODS)
+METHOD_PAT = r"(?<![А-Яа-яA-Za-z])(" + methods_alt + r")(?![а-яё])"
+METHOD_STRIP_RE = re.compile(METHOD_PAT, re.IGNORECASE)
+
+CONCL_RE = re.compile(
+    r"заключ[а-яё]*\s*(?:выдан[а-яё]*|оформлен[а-яё]*)?\s*[:\-–—]?\s*(\d+(?:[.,]\d+)?)",
+    re.IGNORECASE
+)
+
+NUM_RE = re.compile(
+    r"(?<![\wА-Яа-яA-Za-z/№.])(\d+(?:[.,]\d+)?)"
+    r"\s*(образцов|образца|образцы|обр\.?(?![а-яё])"
+    r"|изделий|изделия|изделие|изд\.?(?![а-яё])"
+    r"|штук|штуки|шт(?![а-яё])|стыков|стыка|стыки|стык(?![а-яё])|ст(?![а-яё])"
+    r"|замеров|замера|замер(?![а-яё])|точек|точки|точка|тчк\.?"
+    r"|погонных?\s*метров?|погонных?|п\.?\s*м\.?|(?<![а-яё])пм\b|метров?)?"
+    r"(\s*(?:✅|✔|❌|✖)\uFE0F?)?"
+    r"(?![А-Яа-яA-Za-z\d/-])"
+)
+
+RAZ_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*раз(?:а|ов)?(?![а-яё])", re.IGNORECASE)
+
+def inside_parens(s, pos):
+    o, c = s.rfind("(", 0, pos), s.rfind(")", 0, pos)
+    return o > c and s.find(")", pos) != -1
+
+def is_stage_not_count(qty_str, unit_raw):
+    """«2,3 ст» — ступень компрессора (дробный номер), а не 2,3 стыка."""
+    if not unit_raw or not qty_str:
+        return False
+    if "," not in qty_str and "." not in qty_str:
+        return False
+    u2 = re.sub(r"[\s.]", "", unit_raw.lower())
+    return u2.startswith("ст")
+
+WORDCHECK_RE = re.compile(
+    r"(?<![А-Яа-яЁё\d])([А-Яа-яЁё]{2,})(?=\s*(?:✅|✔|❌|✖)\uFE0F?)",
+    re.IGNORECASE
+)
+
+WHITE_RE = re.compile(
+    r"(исправлен\w*|исправн\w*|поры?|трещин\w*|шлак\w*|непровар\w*|подрез\w*"
+    r"|свищ\w*|включени\w*|включен\w*|царапин\w*|ризантин\w*|нержав\w*"
+    r"|стык\w*|(?<![а-яё])ст(?![а-яё])|издел\w*|изд\.(?![а-яё])"
+    r"|обр\.(?![а-яё])|образц\w*|шт\.(?![а-яё])"
+    r"|замер\w*|точек|точки|тчк|погонн\w*|п\.?\s*м\.?|\bпм\b|метров?\b)",
+    re.IGNORECASE
+)
+
+CLEAN_PREFIX_RE = re.compile(r"^[\s:,.()\[\]{}«»\"'✅✔❌✖\uFE0F+\-–—=;]*$")
+
+UNIT_HINT_RE = re.compile(
+    r"(стык\w*|(?<![а-яё])ст(?![а-яё])|издел\w*|изд\.(?![а-яё])"
+    r"|обр\.(?![а-яё])|образц\w*|погонн\w*|п\.?\s*м\.?|\bпм\b)",
+    re.IGNORECASE
+)
+
+LIST_BRACKET_RE = re.compile(r"^\s*\(([^()]*,[^()]*)\)")
+
+ALIAS = {"ЦД": "ПВК", "УЗД": "УЗК"}
+
+def classify_unit(u, method):
+    if not u:
+        return ""
+    u2 = re.sub(r"[\s.]", "", u.lower())
+    if u2.startswith("ст"):
+        return "стыков"
+    if u2.startswith("п") and "м" in u2:
+        return "п.м."
+    return "шт"
+
+def hint_unit(prefix):
+    m = UNIT_HINT_RE.search(prefix)
+    if not m:
+        return ""
+    u2 = re.sub(r"[\s.]", "", m.group(1).lower())
+    if u2.startswith("ст"):
+        return "стыков"
+    if u2.startswith("п") and "м" in u2:
+        return "п.м."
+    return "шт"
+
+def prefix_is_clean(p):
+    cleaned = METHOD_STRIP_RE.sub(" ", WHITE_RE.sub(" ", p))
+    return CLEAN_PREFIX_RE.fullmatch(cleaned) is not None
+
+def method_label(method, unit):
+    method = ALIAS.get(method, method)
+    if method == "УЗК" and unit == "стыков":
+        return "УЗК стыков"
+    return method
+
+def apply_item(items, method, unit, qty):
+    if unit == "п.м.":
+        items.append((method_label(method, unit), 1.0))
+    else:
+        items.append((method_label(method, unit), qty))
+
+COLUMN_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
+                "ПВК", "МПК", "СА", "ТВ", "МГ", "Заключений"]
+
+# ---------------- ПОИСК ФАМИЛИЙ ----------------
+def norm(s):
+    return s.lower().replace("ё", "е")
+
+def stem_of(surname):
+    n = norm(surname)
+    if len(n) > 4 and n[-1] in "ая":
+        return n[:-1]
+    return n
+
+SURNAME_STEMS = sorted([(s, stem_of(s)) for s in SURNAMES],
+                       key=lambda x: -len(x[1]))
+
+def find_surnames(line):
+    words = re.findall(r"[а-яa-z]+", norm(line))
+    found = []
+    for canon, stem in SURNAME_STEMS:
+        for w in words:
+            if len(w) < 4:
+                continue
+            if w.startswith(stem) and (len(w) - len(stem)) <= 3:
+                matched = True
+            elif difflib.SequenceMatcher(None, w, stem).ratio() >= FUZZY_THRESHOLD:
+                matched = True
+            else:
+                matched = False
+            if matched:
+                found.append(canon)
+                break
+    return found
+
+# ---------------- РАЗБОР ТЕКСТА ----------------
+def rest_is_eol(seg, pos):
+    rest = seg[pos:].lstrip()
+    return rest == "" or rest[0] in ".,;:)!?"
+
+def extract_items(line, orphan_in=None, carry_pending=None):
+    """Возвращает (items, orphans, pending_left)."""
+    items, orphan_out = [], []
+    has_compressor = "компрессор" in line.lower()
+
+    matches = list(re.finditer(METHOD_PAT, line, re.IGNORECASE))
+
+    if not matches:
+        raz = [(float(m.group(1).replace(",", ".")), "шт")
+               for m in RAZ_RE.finditer(line) if inside_parens(line, m.start())]
+        if raz:
+            orph = raz
+        else:
+            num_units = [classify_unit(n.group(2), "")
+                         for n in NUM_RE.finditer(line) if n.group(2)]
+            has_other = any(u != "п.м." for u in num_units)
+            orph = []
+            for n in NUM_RE.finditer(line):
+                unit_raw = n.group(2)
+                if not unit_raw:
+                    continue
+                if is_stage_not_count(n.group(1), unit_raw):
+                    continue
+                if has_compressor and classify_unit(unit_raw, "") == "стыков":
+                    continue
+                unit = classify_unit(unit_raw, "")
+                qty = float(n.group(1).replace(",", "."))
+                if unit == "п.м." and has_other and inside_parens(line, n.start()):
+                    continue
+                orph.append((qty, unit))
+            for w in WORDCHECK_RE.finditer(line):
+                token = w.group(1)
+                if WHITE_RE.fullmatch(token) or token.isdigit():
+                    continue
+                orph.append((1.0, "шт"))
+        if carry_pending:
+            for method in carry_pending:
+                for oq, ou in orph:
+                    apply_item(items, method, ou, oq)
+            return items, [], list(carry_pending)
+        return items, orph, list(carry_pending or [])
+
+    pending = []
+    prev_end = 0
+
+    for idx, m in enumerate(matches):
+        gap = line[prev_end:m.start()]
+        if pending and not prefix_is_clean(gap):
+            pending = []
+        prev_end = m.end()
+
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
+        seg = line[m.end():seg_end]
+        method_name = m.group(1).upper()
+        seg_has_compressor = has_compressor or "компрессор" in seg.lower()
+
+        entries = []
+        last_ok = 0
+        prev_unit = ""
+
+        seg_num_units = [classify_unit(n.group(2), method_name)
+                         for n in NUM_RE.finditer(seg) if n.group(2)
+                         and not is_stage_not_count(n.group(1), n.group(2))
+                         and not (seg_has_compressor
+                                  and classify_unit(n.group(2), "") == "стыков")]
+        has_other_num = any(u != "п.м." for u in seg_num_units)
+
+        lb = LIST_BRACKET_RE.match(seg)
+        if lb and "," in lb.group(1):
+            parts = [p.strip() for p in lb.group(1).split(",") if p.strip()]
+            inner = []
+            for p in parts:
+                m2 = NUM_RE.search(p)
+                if m2 and (m2.group(2) or re.search(r"[✅✔❌✖]", p[m2.end():])) \
+                        and not is_stage_not_count(m2.group(1), m2.group(2)):
+                    qty = float(m2.group(1).replace(",", "."))
+                    unit = classify_unit(m2.group(2), method_name) or "шт"
+                    inner.append((qty, unit))
+            if inner:
+                entries.extend(inner)
+                last_ok = lb.end()
+            else:
+                rest = seg[lb.end():]
+                mn = NUM_RE.search(rest)
+                if mn and (mn.group(2)
+                           or re.search(r"[✅✔❌✖]", rest[mn.end():mn.end() + 3])
+                           or rest_is_eol(rest, mn.end())) \
+                        and not is_stage_not_count(mn.group(1), mn.group(2)):
+                    qty = float(mn.group(1).replace(",", "."))
+                    unit = classify_unit(mn.group(2), method_name)
+                    entries.append((qty, unit))
+                    prev_unit = unit
+                    last_ok = lb.end() + mn.end()
+                else:
+                    entries.append((float(len(parts)), "шт"))
+                    last_ok = lb.end()
+
+        raz_matches = [rm for rm in RAZ_RE.finditer(seg)
+                       if inside_parens(seg, rm.start())]
+        if raz_matches:
+            entries = [(float(rm.group(1).replace(",", ".")), "шт")
+                       for rm in raz_matches]
+            last_ok = raz_matches[-1].end()
+        else:
+            events = []
+            for n in NUM_RE.finditer(seg):
+                events.append((n.start(), "num", n))
+            for w in WORDCHECK_RE.finditer(seg):
+                events.append((w.start(), "word", w))
+            events.sort(key=lambda e: e[0])
+
+            for pos, kind, ev in events:
+                if pos < last_ok:
+                    continue
+                if kind == "num":
+                    unit_raw, check = ev.group(2), ev.group(3)
+                    raw_prefix = seg[last_ok:ev.start()]
+                    if unit_raw:
+                        pass
+                    else:
+                        if not (check or rest_is_eol(seg, ev.end())):
+                            continue
+                        if not prefix_is_clean(raw_prefix):
+                            continue
+                    if is_stage_not_count(ev.group(1), unit_raw):
+                        continue
+                    if seg_has_compressor and unit_raw \
+                            and classify_unit(unit_raw, "") == "стыков":
+                        continue
+                    qty = float(ev.group(1).replace(",", "."))
+                    if unit_raw:
+                        unit = classify_unit(unit_raw, method_name)
+                    else:
+                        unit = hint_unit(raw_prefix) or prev_unit
+                    if (unit == "п.м." and has_other_num
+                            and inside_parens(seg, ev.start())):
+                        continue
+                    entries.append((qty, unit))
+                    prev_unit = unit
+                    last_ok = ev.end()
+                else:
+                    token = ev.group(1)
+                    if WHITE_RE.fullmatch(token) or token.isdigit():
+                        continue
+                    raw_prefix = seg[last_ok:ev.start()]
+                    if not prefix_is_clean(raw_prefix):
+                        continue
+                    cm = re.search(r"[✅✔❌✖]\uFE0F?", seg[ev.end():ev.end() + 3])
+                    entries.append((1.0, "шт"))
+                    last_ok = ev.end() + (cm.end() if cm else 0)
+
+        pending.append(method_name)
+        if entries:
+            qty, unit = entries[0]
+            for method in pending:
+                apply_item(items, method, unit, qty)
+            for extra_qty, extra_unit in entries[1:]:
+                apply_item(items, method_name, extra_unit, extra_qty)
+            pending = []
+        elif pending and orphan_in:
+            for method in pending:
+                for oq, ou in orphan_in:
+                    apply_item(items, method, ou, oq)
+            pending = []
+
+    return items, orphan_out, pending
+
+def parse_text(full_text):
+    """Разбор сообщения на блоки по фамилиям."""
+    lines = [l.strip() for l in (full_text or "").splitlines() if l.strip()]
+    blocks = []
+    cur_labels, cur_items, orphan, carry = None, [], [], None
+
+    for l in lines:
+        names = find_surnames(l)
+        if names:
+            if cur_labels is not None:
+                blocks.append((cur_labels, cur_items))
+            cur_labels, cur_items = names, []
+            it, new_orph, carry = extract_items(l, [], None)
+            cur_items.extend(it)
+            orphan = new_orph
+            continue
+
+        it, new_orph, carry = extract_items(l, orphan, carry)
+        cur_items.extend(it)
+        if new_orph:
+            orphan = new_orph
+        elif re.search(METHOD_PAT, l, re.IGNORECASE):
+            orphan = []
+
+    if cur_labels is not None:
+        blocks.append((cur_labels, cur_items))
+
+    all_concl = CONCL_RE.findall(full_text)
+    total_concl = sum(float(m.replace(",", ".")) for m in all_concl)
+
+    if DEBUG_CONCL and total_concl > 0:
+        print(f"  [DEBUG] заключений в сообщении: {all_concl} -> сумма {total_concl:g}")
+
+    concl_events = []
+    if total_concl > 0:
+        if blocks:
+            all_labels = []
+            for labels, _ in blocks:
+                for label in labels:
+                    if label not in all_labels:
+                        all_labels.append(label)
+            concl_events.append((all_labels, total_concl))
+        else:
+            concl_events.append((None, total_concl))
+
+    return blocks, concl_events
+
+def collect_text(message):
+    return (message.get("body", {}) or {}).get("text", "") or ""
+
+# ---------------- СОСТОЯНИЕ (защита от дублей между прогонами) ----------------
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
     return []
 
-
 def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
 
+# ---------------- ПЕРИОД ОТЧЁТА ----------------
+def parse_date(s):
+    return datetime.strptime(s.strip(), "%d.%m.%Y").replace(tzinfo=MSK)
 
-def check_chat():
-    """Диагностика: существует ли чат и состоит ли в нём бот."""
-    r = requests.get(f"{BASE}/chats/{CHAT_ID}",
-                     headers={"Authorization": TOKEN}, timeout=60)
-    print("Проверка чата, HTTP:", r.status_code)
-    if r.status_code == 200:
-        chat = r.json()
-        print("Название:", chat.get("title"))
-        print("Статус бота в чате:", chat.get("status"))
-        print("Участников:", chat.get("participants_count"))
-    else:
-        print("Ответ сервера:", r.text[:300])
+def resolve_period():
+    """Возвращает (date_from, date_to, подпись) в МСК."""
+    now = datetime.now(MSK)
+    if DATE_FROM_ARG and DATE_TO_ARG:
+        return parse_date(DATE_FROM_ARG), \
+               parse_date(DATE_TO_ARG).replace(hour=23, minute=59, second=59), \
+               f"произвольный {DATE_FROM_ARG} — {DATE_TO_ARG}"
+    if REPORT_PERIOD == "all":
+        return datetime(2000, 1, 1, tzinfo=MSK), now, "весь накопленный период"
+    if REPORT_PERIOD == "prev":
+        first_this = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        last_prev = first_this - timedelta(days=1)
+        first_prev = last_prev.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return first_prev, last_prev.replace(hour=23, minute=59, second=59), \
+               f"прошлый месяц {first_prev:%m.%Y}"
+    # месяц по умолчанию: с начала текущего
+    first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return first, now, f"текущий месяц с {first:%d.%m.%Y}"
 
+# ---------------- ИСТОРИЯ СООБЩЕНИЙ (рецепт из Colab) ----------------
+def fetch_history(chat_id, max_pages=50, page_size=100):
+    """Дедупликация по mid (защита от перекрытия страниц пагинации)."""
+    all_msgs, seen_mids = [], set()
+    oldest = None
+    for _ in range(max_pages):
+        url = f"{API}/messages?chat_id={chat_id}&count={page_size}"
+        if oldest is not None:
+            url += "&from=" + str(oldest)
+        r = requests.get(url, headers=H, timeout=30).json()
+        batch = r.get("messages", [])
+        if not batch:
+            break
+        new = []
+        for m in batch:
+            mid = (m.get("body", {}) or {}).get("mid")
+            if mid:
+                if mid in seen_mids:
+                    continue
+                seen_mids.add(mid)
+            new.append(m)
+        if not new:
+            break
+        all_msgs.extend(new)
+        oldest = min(m.get("timestamp", 0) for m in new)
+        if len(batch) < page_size:
+            break
+    return all_msgs
 
-def fetch_messages(date_from, date_to):
-    url = f"{BASE}/messages"
-    r = requests.get(url, params={
-        "chat_id": CHAT_ID,
-        "from": int(date_from.timestamp() * 1000),
-        "to": int(date_to.timestamp() * 1000),
-        "count": 100,
-    }, headers={"Authorization": TOKEN}, timeout=60)
-    r.raise_for_status()
-    print("URL запроса:", r.url)
-    print("Ответ API:", r.text[:800])
-    data = r.json()
-    return data.get("messages", data if isinstance(data, list) else [])
+# ---------------- НАКОПЛЕННАЯ БАЗА ----------------
+def load_store():
+    if os.path.exists(XLSX_FILE):
+        try:
+            return pd.read_excel(XLSX_FILE, sheet_name="Детально")
+        except Exception as e:
+            print("Не удалось прочитать старую базу:", e)
+    return pd.DataFrame(columns=["Фамилия", "Вид контроля", "Дата",
+                                 "Время", "Количество", "Текст"])
 
-
-# ---------------- Разбор отчётов ----------------
-
-NAME_RE = re.compile(r"^[А-ЯЁ][а-яё]+(?:\s[А-ЯЁ]\.[А-ЯЁ]\.)?\s*[:,-]?", re.M)
-COUNT_RE = re.compile(r"\b([А-ЯЁ]{2,})\s*[-–—]?\s*(\d+)")
-
-def parse_report(text):
-    """Возвращает {фамилия: {метод: количество}} из одного сообщения."""
-    result = {}
-    current_name = None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        m = NAME_RE.match(line)
-        if m:
-            current_name = m.group(1)
-        for meth, num in COUNT_RE.findall(line):
-            meth = meth.upper()
-            if meth in METHODS and current_name:
-                result.setdefault(current_name, {})
-                result[current_name][meth] = result[current_name].get(meth, 0) + int(num)
-    return result
-
-
-def build_xlsx(records):
-    """records: список {name, method, count, date}"""
-    table = {}
-    for rec in records:
-        table.setdefault(rec["name"], {}).setdefault(rec["method"], 0)
-        table[rec["name"]][rec["method"]] += rec["count"]
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Сводка"
-    ws.append(["Фамилия"] + METHODS + ["Итого"])
-
-    total = {m: 0 for m in METHODS}
-    for name in sorted(table):
-        row = [name]
-        row_sum = 0
-        for m in METHODS:
-            v = table[name].get(m, 0)
-            row.append(v if v else "")
-            total[m] += v
-            row_sum += v
-        row.append(row_sum)
-        ws.append(row)
-
-    footer = ["ИТОГО"]
-    for m in METHODS:
-        footer.append(total[m] if total[m] else "")
-    footer.append(sum(total.values()))
-    ws.append(footer)
-
-    ws.append([])
-    ws.append(["Заключений выдано:", sum(total.values())])
-    wb.save(XLSX_FILE)
-
-
+# ---------------- MAIN ----------------
 def main():
-    check_chat()
-
     if not TOKEN or not CHAT_ID:
         print("Нет MAX_TOKEN или MAX_CHAT_ID — проверьте секреты репозитория.")
         return
 
-    date_to = datetime.now(timezone.utc)
-    date_from = date_to - timedelta(days=DAYS_BACK)
-    print(f"Диапазон: {date_from:%d.%m.%Y} — {date_to:%d.%m.%Y}")
+    date_from, date_to, period_label = resolve_period()
+    print("Период отчёта:", period_label)
+    ts_from = int(date_from.timestamp() * 1000)
+    ts_to = int(date_to.timestamp() * 1000)
 
-    state = load_state()
-    seen = set(state)
+    seen_old = set(load_state())
 
-    messages = fetch_messages(date_from, date_to)
+    messages = fetch_history(CHAT_ID)
     print("Получено сообщений из истории:", len(messages))
+    if messages:
+        print("Диапазон истории:",
+              datetime.fromtimestamp(min(m["timestamp"] for m in messages) / 1000, MSK),
+              "-",
+              datetime.fromtimestamp(max(m["timestamp"] for m in messages) / 1000, MSK))
 
-    records = []
-    for msg in messages:
-        msg_id = str(msg.get("body", {}).get("mid") or msg.get("mid") or "")
-        ts = msg.get("timestamp") or 0
-        if ts and ts < 10**12:
-            ts *= 1000
-        if msg_id and msg_id in seen:
+    new_rows = []
+    seen_names = set()
+    seen_now = []
+
+    for m in messages:
+        mid = (m.get("body", {}) or {}).get("mid")
+        if mid and mid in seen_old:
             continue
-        text = msg.get("body", {}).get("text") or msg.get("text") or ""
+
+        text = collect_text(m)
         if not text:
             continue
-        parsed = parse_report(text)
-        if not parsed:
-            continue
-        for name, methods in parsed.items():
-            for meth, cnt in methods.items():
-                records.append({
-                    "name": name,
-                    "method": meth,
-                    "count": cnt,
-                    "date": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%d.%m.%Y"),
-                })
-        if msg_id:
-            seen.add(msg_id)
 
-    print("Новых разобранных записей:", len(records))
+        ts = m.get("timestamp", 0)
+        dt = datetime.fromtimestamp(ts / 1000, MSK)
 
-    if not records:
-        print("Новых данных нет.")
+        if DEBUG_RAW:
+            print("---- текст сообщения ----")
+            print(text)
+
+        blocks, concl_events = parse_text(text)
+
+        for labels, items in blocks:
+            seen_names.update(labels)
+            for method, qty in items:
+                for label in labels:
+                    new_rows.append({"Фамилия": label,
+                                     "Вид контроля": method,
+                                     "Дата": dt.strftime("%d.%m.%Y"),
+                                     "Время": dt.strftime("%H:%M"),
+                                     "Количество": qty,
+                                     "Текст": text[:150]})
+            if items:
+                print(f"  {dt.strftime('%d.%m %H:%M')} | {', '.join(labels)} | {items}")
+
+        for labels, qty in concl_events:
+            if labels:
+                for label in labels:
+                    new_rows.append({"Фамилия": label,
+                                     "Вид контроля": "Заключений",
+                                     "Дата": dt.strftime("%d.%m.%Y"),
+                                     "Время": dt.strftime("%H:%M"),
+                                     "Количество": qty,
+                                     "Текст": text[:150]})
+            else:
+                new_rows.append({"Фамилия": "",
+                                 "Вид контроля": "Заключений",
+                                 "Дата": dt.strftime("%d.%m.%Y"),
+                                 "Время": dt.strftime("%H:%M"),
+                                 "Количество": qty,
+                                 "Текст": text[:150]})
+            if DEBUG_CONCL and qty:
+                print(f"  ЗАКЛЮЧЕНИЙ +{qty:g} ({dt:%d.%m %H:%M})")
+
+        if mid:
+            seen_now.append(mid)
+            seen_old.add(mid)
+
+    print("Новых разобранных строк:", len(new_rows))
+    if seen_now:
+        save_state(sorted(seen_old))
+
+    # --- Накопление базы: старое «Детально» + новые строки ---
+    store = load_store()
+    df_new = pd.DataFrame(new_rows)
+    if not df_new.empty:
+        store = pd.concat([store, df_new], ignore_index=True)
+    if store.empty:
+        print("База пуста — нечего сохранять.")
         return
 
-    # Таблица пересобирается из записей за окно DAYS_BACK,
-    # а processed.json защищает от повторного счёта тех же сообщений.
-    build_xlsx(records)
-    save_state(sorted(seen))
-    print("Файл", XLSX_FILE, "сохранён.")
+    # Дата как строка «ДД.ММ.ГГГГ» — для сортировки сравним через datetime
+    store = store.sort_values(["Дата", "Время"], ignore_index=True)
 
+    # --- Отбор за период ---
+    store["_dt"] = pd.to_datetime(store["Дата"], format="%d.%m.%Y")
+    mask = (store["_dt"] >= pd.Timestamp(date_from.tz_localize(None))) \
+         & (store["_dt"] <= pd.Timestamp(date_to.tz_localize(None)))
+    period_df = store[mask].drop(columns="_dt")
+
+    # --- Сводки за период ---
+    df = period_df[period_df["Вид контроля"] != "Заключений"]
+    if not period_df.empty:
+        pivot = period_df.pivot_table(index="Фамилия", columns="Вид контроля",
+                                      values="Количество", aggfunc="sum",
+                                      fill_value=0)
+    else:
+        pivot = pd.DataFrame()
+
+    if not pivot.empty:
+        cols = [c for c in COLUMN_ORDER if c in pivot.columns]
+        cols += sorted(c for c in pivot.columns if c not in COLUMN_ORDER)
+        pivot = pivot[cols]
+        pivot["ИТОГО"] = pivot.sum(axis=1)
+        pivot.loc["ВСЕГО"] = pivot.sum(axis=0)
+
+    if not df.empty:
+        by_method = df.groupby("Вид контроля")["Количество"].sum() \
+                      .sort_values(ascending=False)
+    else:
+        by_method = pd.Series(dtype=float)
+    concl_sum = period_df[period_df["Вид контроля"] == "Заключений"]["Количество"].sum()
+    if concl_sum:
+        by_method["Заключений"] = concl_sum
+
+    if not pivot.empty:
+        by_surname = pivot.drop(index="ВСЕГО")["ИТОГО"].sort_values(ascending=False)
+    else:
+        by_surname = pd.Series(dtype=float)
+
+    # --- Запись базы и дашборда ---
+    with pd.ExcelWriter(XLSX_FILE, engine="openpyxl") as writer:
+        store.drop(columns=[c for c in ["_dt"] if c in store.columns]) \
+             .to_excel(writer, sheet_name="Детально", index=False)
+
+        if not pivot.empty:
+            pivot.reset_index().to_excel(writer, sheet_name="Фамилия x Контроль",
+                                         index=False)
+        if len(by_method):
+            by_method.reset_index().to_excel(writer, sheet_name="По видам контроля",
+                                             index=False)
+        if len(by_surname):
+            by_surname.reset_index().to_excel(writer, sheet_name="По фамилиям",
+                                              index=False)
+
+        book = writer.book
+        ws_d = book.create_sheet("Дашборд")
+        ws_d["B1"] = f"Отчёт за период: {period_label}"
+        ws_d["B2"] = f"Сформирован: {datetime.now(MSK):%d.%m.%Y %H:%M}"
+
+        if len(by_method):
+            ws_m = writer.sheets["По видам контроля"]
+            ch = BarChart()
+            ch.type = "bar"
+            ch.title = f"Объёмы по видам контроля ({period_label})"
+            ch.height, ch.width = 10, 18
+            data = Reference(ws_m, min_col=2, min_row=1,
+                             max_row=len(by_method) + 1)
+            cats = Reference(ws_m, min_col=1, min_row=2,
+                             max_row=len(by_method) + 1)
+            ch.add_data(data, titles_from_data=True)
+            ch.set_categories(cats)
+            ch.legend = None
+            ws_d.add_chart(ch, "B4")
+
+        if not pivot.empty:
+            ws_p = writer.sheets["Фамилия x Контроль"]
+            n_rows = len(pivot) - 1          # без строки ВСЕГО
+            col_итого = len(pivot.columns) + 1
+            ch2 = BarChart()
+            ch2.type = "col"
+            ch2.title = f"ИТОГО по фамилиям ({period_label})"
+            ch2.height, ch2.width = 10, 22
+            data2 = Reference(ws_p, min_col=col_итого, min_row=1,
+                              max_row=n_rows + 1)
+            cats2 = Reference(ws_p, min_col=1, min_row=2,
+                              max_row=n_rows + 1)
+            ch2.add_data(data2, titles_from_data=True)
+            ch2.set_categories(cats2)
+            ch2.legend = None
+            ws_d.add_chart(ch2, "B26")
+
+    print()
+    print("СТАТИСТИКА ПО ВИДАМ КОНТРОЛЯ за период:")
+    if len(by_method):
+        print(by_method.to_string())
+    else:
+        print("  нет данных за период")
+    print()
+    print("Всего строк в накопленной базе:", len(store))
+    print("Файл", XLSX_FILE, "готов. Период:", period_label)
 
 if __name__ == "__main__":
     main()
+
 
