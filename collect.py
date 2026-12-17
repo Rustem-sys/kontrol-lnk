@@ -26,8 +26,8 @@ def fetch_messages(date_from, date_to):
         "from": int(date_from.timestamp()),
         "to": int(date_to.timestamp()),
         "limit": 200,
-        }, headers={"Authorization": TOKEN}, timeout=60)
-        r.raise_for_status()
+    }, headers={"Authorization": TOKEN}, timeout=60)
+    r.raise_for_status()
     print("URL запроса:", r.url)
     print("Ответ API:", r.text[:800])
     data = r.json()
