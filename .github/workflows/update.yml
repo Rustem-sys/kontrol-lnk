@@ -2,7 +2,7 @@ name: Сбор отчётов ЛНК
 
 on:
   schedule:
-    - cron: "0 20 * * *"   # ежедневный запуск в 20:00 UTC (23:00 МСК)
+    - cron: "0 17 * * *"   # ежедневный запуск в 20:00 UTC (23:00 МСК)
   workflow_dispatch:
     inputs:
       period:
