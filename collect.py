@@ -34,17 +34,18 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False, indent=1)
 
 
-def list_chats():
-    """Диагностика: какие чаты видны боту."""
-    r = requests.get(f"{BASE}/chats", headers={"Authorization": TOKEN}, timeout=60)
-    r.raise_for_status()
-    data = r.json()
-    chats = data.get("chats", data if isinstance(data, list) else [])
-    print("Всего чатов у бота:", len(chats))
-    for c in chats:
-        chat_id = c.get("chat_id") or c.get("chat", {}).get("chat_id")
-        title = c.get("title") or c.get("chat", {}).get("title")
-        print(f"- chat_id: {chat_id} | название: {title}")
+def check_chat():
+    """Диагностика: существует ли чат и состоит ли в нём бот."""
+    r = requests.get(f"{BASE}/chats/{CHAT_ID}",
+                     headers={"Authorization": TOKEN}, timeout=60)
+    print("Проверка чата, HTTP:", r.status_code)
+    if r.status_code == 200:
+        chat = r.json()
+        print("Название:", chat.get("title"))
+        print("Статус бота в чате:", chat.get("status"))
+        print("Участников:", chat.get("participants_count"))
+    else:
+        print("Ответ сервера:", r.text[:300])
 
 
 def fetch_messages(date_from, date_to):
@@ -122,7 +123,7 @@ def build_xlsx(records):
 
 
 def main():
-    list_chats()
+    check_chat()
 
     if not TOKEN or not CHAT_ID:
         print("Нет MAX_TOKEN или MAX_CHAT_ID — проверьте секреты репозитория.")
@@ -169,11 +170,8 @@ def main():
         print("Новых данных нет.")
         return
 
-    # Если файл уже есть — читаем старые записи и добавляем новые
-    old = []
-    # старые записи хранятся внутри processed.json? нет — в xlsx; для простоты
-    # полная таблица пересобирается из records за окно DAYS_BACK,
-    # а processed.json защищает от дублей при повторных прогонах.
+    # Таблица пересобирается из записей за окно DAYS_BACK,
+    # а processed.json защищает от повторного счёта тех же сообщений.
     build_xlsx(records)
     save_state(sorted(seen))
     print("Файл", XLSX_FILE, "сохранён.")
@@ -181,3 +179,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
