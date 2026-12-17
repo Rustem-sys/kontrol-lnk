@@ -1,0 +1,32 @@
+name: Сбор данных (20:00 МСК)
+
+on:
+  schedule:
+    - cron: "0 17 * * *"   # 20:00 по Москве (UTC+3)
+  workflow_dispatch:        # кнопка запуска вручную
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Установка библиотек
+        run: pip install -r requirements.txt
+      - name: Сбор сообщений из чата
+        env:
+          MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
+          MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
+        run: python collect.py
+      - name: Сохранить data.xlsx в репозиторий
+        run: |
+          git config user.name "collector-bot"
+          git config user.email "actions@github.com"
+          git add data.xlsx processed.json || true
+          git commit -m "обновление данных $(date -u +'%d.%m.%Y %H:%M')" || echo "нет изменений"
+          git push
