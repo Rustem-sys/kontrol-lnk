@@ -19,19 +19,16 @@ METHODS = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ"
 # >>> ЕСЛИ В ВАШЕМ kontrol_LNK_bot.py ЗАПРОС ДРУГОЙ —
 #     скопируйте его сюда целиком (requests.get(...)) и поправьте. <<<
 # ============================================================
-def fetch_messages(date_from, date_to):
-    url = f"{BASE}/messages"
-    r = requests.get(url, params={
-        "chat_id": CHAT_ID,
-        "from": int(date_from.timestamp() * 1000),
-        "to": int(date_to.timestamp() * 1000),
-        "count": 100,
-    }, headers={"Authorization": TOKEN}, timeout=60)
+def list_chats():
+    r = requests.get(f"{BASE}/chats", headers={"Authorization": TOKEN}, timeout=60)
     r.raise_for_status()
-    print("URL запроса:", r.url)
-    print("Ответ API:", r.text[:800])
     data = r.json()
-    return data.get("messages", data if isinstance(data, list) else [])
+    chats = data.get("chats", data if isinstance(data, list) else [])
+    print("Всего чатов у бота:", len(chats))
+    for c in chats:
+        chat_id = c.get("chat_id") or c.get("chat", {}).get("chat_id")
+        title = c.get("title") or c.get("chat", {}).get("title")
+        print(f"- chat_id: {chat_id} | название: {title}")
 # ============================================================
 # 2. РАЗБОР ТЕКСТА ОТЧЁТА (та же логика, что в боте)
 # ============================================================
