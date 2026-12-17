@@ -1,6 +1,6 @@
 // Настройки приложения. Поменяйте две строки ниже на свои.
-const REPO_USER = "ВАШ_ЛОГИН_GITHUB";      // например: ivanov
-const REPO_NAME = "ИМЯ_РЕПОЗИТОРИЯ";       // например: kontrol-otchet
+const REPO_USER = "Rustem-sys";       // например: ivanov
+const REPO_NAME = "kontrol-lnk";      // например: kontrol-otchet
 
 // Папка приложения на GitHub Pages
 const APP_URL = "https://" + REPO_USER + ".github.io/" + REPO_NAME + "/";
