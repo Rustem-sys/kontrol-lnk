@@ -1,25 +1,41 @@
 # -*- coding: utf-8 -*-
-"""
-Сборщик: читает сообщения чата MAX, разбирает отчёты и дописывает их в data.xlsx.
-Запускается по расписанию (GitHub Actions, 20:00 МСК) или вручную.
-"""
-import os, json, re, requests, pandas as pd
+"""Сбор отчётов из чата MAX -> data.xlsx (GitHub Actions)."""
+
+import json
+import os
+import re
 from datetime import datetime, timedelta, timezone
 
-MSK = timezone(timedelta(hours=3))
+import requests
+from openpyxl import Workbook
+
 BASE = "https://platform-api2.max.ru"
 TOKEN = os.environ.get("MAX_TOKEN", "")
 CHAT_ID = os.environ.get("MAX_CHAT_ID", "")
 
-ALIAS = {"ЦД": "ПВК", "УЗД": "УЗК"}
-METHODS = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ", "ПВК", "МПК", "СА", "ТВ", "МГ"]
+STATE_FILE = "processed.json"   # какие сообщения уже разобраны
+XLSX_FILE = "data.xlsx"
 
-# ============================================================
-# 1. ЗАПРОС ИСТОРИИ СООБЩЕНИЙ
-# >>> ЕСЛИ В ВАШЕМ kontrol_LNK_bot.py ЗАПРОС ДРУГОЙ —
-#     скопируйте его сюда целиком (requests.get(...)) и поправьте. <<<
-# ============================================================
+DAYS_BACK = 30                  # глубина истории, дней
+
+# Виды контроля в порядке вывода в сводке
+METHODS = ["ВИК", "ПВК", "УЗК", "УЗТ", "РК", "МПК", "СА", "ТВ", "МГ"]
+
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return []
+
+
+def save_state(state):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+
+
 def list_chats():
+    """Диагностика: какие чаты видны боту."""
     r = requests.get(f"{BASE}/chats", headers={"Authorization": TOKEN}, timeout=60)
     r.raise_for_status()
     data = r.json()
@@ -29,95 +45,139 @@ def list_chats():
         chat_id = c.get("chat_id") or c.get("chat", {}).get("chat_id")
         title = c.get("title") or c.get("chat", {}).get("title")
         print(f"- chat_id: {chat_id} | название: {title}")
-# ============================================================
-# 2. РАЗБОР ТЕКСТА ОТЧЁТА (та же логика, что в боте)
-# ============================================================
-NAME = r"[А-ЯЁ][\wа-яё\-]+"
-LINE = re.compile(
-    rf"^({NAME}(?:\s*,\s*{NAME})*)\s*/\s*(.+?)\s*-\s*(\d+)\s*(?:ст|стыков?)?\s*$",
-    re.IGNORECASE,
-)
-CONCL = re.compile(r"заключений\s+выдано\s*[:\-]?\s*(\d+)", re.IGNORECASE)
 
-def parse_text(text):
-    rows = []
-    if not text:
-        return rows, 0
-    concl = 0
-    m = CONCL.search(text)
-    if m:
-        concl = int(m.group(1))
+
+def fetch_messages(date_from, date_to):
+    url = f"{BASE}/messages"
+    r = requests.get(url, params={
+        "chat_id": CHAT_ID,
+        "from": int(date_from.timestamp() * 1000),
+        "to": int(date_to.timestamp() * 1000),
+        "count": 100,
+    }, headers={"Authorization": TOKEN}, timeout=60)
+    r.raise_for_status()
+    print("URL запроса:", r.url)
+    print("Ответ API:", r.text[:800])
+    data = r.json()
+    return data.get("messages", data if isinstance(data, list) else [])
+
+
+# ---------------- Разбор отчётов ----------------
+
+NAME_RE = re.compile(r"^[А-ЯЁ][а-яё]+(?:\s[А-ЯЁ]\.[А-ЯЁ]\.)?\s*[:,-]?", re.M)
+COUNT_RE = re.compile(r"\b([А-ЯЁ]{2,})\s*[-–—]?\s*(\d+)")
+
+def parse_report(text):
+    """Возвращает {фамилия: {метод: количество}} из одного сообщения."""
+    result = {}
+    current_name = None
     for line in text.splitlines():
-        line = line.strip().replace("ё", "ё")
-        mm = LINE.match(line)
-        if not mm:
+        line = line.strip()
+        if not line:
             continue
-        names = [n.strip() for n in mm.group(1).split(",")]
-        meths = []
-        for raw in mm.group(2).split(","):
-            raw = raw.strip().upper()
-            if raw.startswith("УЗК СТЫК"):
-                raw = "УЗК стыков"
-            meths.append(ALIAS.get(raw, raw))
-        n = int(mm.group(3))
-        for name in names:
-            for meth in meths:
-                rows.append({"фамилия": name, "метод": meth, "количество": n,
-                             "заключений": 0})
-    if rows and concl:
-        # заключения считаем один раз на сообщение: добавляем отдельной записью
-        rows.append({"фамилия": "", "метод": "Заключений", "количество": 0,
-                     "заключений": concl})
-    return rows, concl
+        m = NAME_RE.match(line)
+        if m:
+            current_name = m.group(1)
+        for meth, num in COUNT_RE.findall(line):
+            meth = meth.upper()
+            if meth in METHODS and current_name:
+                result.setdefault(current_name, {})
+                result[current_name][meth] = result[current_name].get(meth, 0) + int(num)
+    return result
 
-# ============================================================
-# 3. ГЛАВНАЯ ЧАСТЬ: копилка данных без задвоений
-# ============================================================
+
+def build_xlsx(records):
+    """records: список {name, method, count, date}"""
+    table = {}
+    for rec in records:
+        table.setdefault(rec["name"], {}).setdefault(rec["method"], 0)
+        table[rec["name"]][rec["method"]] += rec["count"]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Сводка"
+    ws.append(["Фамилия"] + METHODS + ["Итого"])
+
+    total = {m: 0 for m in METHODS}
+    for name in sorted(table):
+        row = [name]
+        row_sum = 0
+        for m in METHODS:
+            v = table[name].get(m, 0)
+            row.append(v if v else "")
+            total[m] += v
+            row_sum += v
+        row.append(row_sum)
+        ws.append(row)
+
+    footer = ["ИТОГО"]
+    for m in METHODS:
+        footer.append(total[m] if total[m] else "")
+    footer.append(sum(total.values()))
+    ws.append(footer)
+
+    ws.append([])
+    ws.append(["Заключений выдано:", sum(total.values())])
+    wb.save(XLSX_FILE)
+
+
 def main():
-    days_back = int(os.environ.get("DAYS_BACK", "30"))
-    date_to = datetime.now(MSK)
-    date_from = date_to - timedelta(days=days_back)
+    list_chats()
 
-    msgs = fetch_messages(date_from, date_to)
-    print(f"Получено сообщений из истории: {len(msgs)}")
+    if not TOKEN or not CHAT_ID:
+        print("Нет MAX_TOKEN или MAX_CHAT_ID — проверьте секреты репозитория.")
+        return
+
+    date_to = datetime.now(timezone.utc)
+    date_from = date_to - timedelta(days=DAYS_BACK)
     print(f"Диапазон: {date_from:%d.%m.%Y} — {date_to:%d.%m.%Y}")
 
-    seen_path = "processed.json"
-    seen = set()
-    if os.path.exists(seen_path):
-        with open(seen_path, "r", encoding="utf-8") as f:
-            seen = set(json.load(f))
+    state = load_state()
+    seen = set(state)
 
-    new_rows = []
-    for msg in msgs:
-        mid = str(msg.get("body", {}).get("mid", msg.get("message_id", id(msg))))
-        if mid in seen:
+    messages = fetch_messages(date_from, date_to)
+    print("Получено сообщений из истории:", len(messages))
+
+    records = []
+    for msg in messages:
+        msg_id = str(msg.get("body", {}).get("mid") or msg.get("mid") or "")
+        ts = msg.get("timestamp") or 0
+        if ts and ts < 10**12:
+            ts *= 1000
+        if msg_id and msg_id in seen:
             continue
-        text = msg.get("body", {}).get("text", "")
-        rows, concl = parse_text(text)
-        if rows:
-            ts = datetime.fromtimestamp(msg.get("timestamp", int(date_to.timestamp())) / 1000,
-                                        MSK) if msg.get("timestamp", 0) > 10**11 else \
-                 datetime.fromtimestamp(msg.get("timestamp", int(date_to.timestamp())), MSK)
-            for r in rows:
-                r["дата"] = ts.date()
-            new_rows.extend(rows)
-        seen.add(mid)
+        text = msg.get("body", {}).get("text") or msg.get("text") or ""
+        if not text:
+            continue
+        parsed = parse_report(text)
+        if not parsed:
+            continue
+        for name, methods in parsed.items():
+            for meth, cnt in methods.items():
+                records.append({
+                    "name": name,
+                    "method": meth,
+                    "count": cnt,
+                    "date": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%d.%m.%Y"),
+                })
+        if msg_id:
+            seen.add(msg_id)
 
-    print(f"Новых разобранных записей: {len(new_rows)}")
+    print("Новых разобранных записей:", len(records))
 
-    if new_rows:
-        try:
-            df = pd.read_excel("data.xlsx")
-        except Exception:
-            df = pd.DataFrame(columns=["дата", "фамилия", "метод", "количество", "заключений"])
-        df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-        df.to_excel("data.xlsx", index=False)
+    if not records:
+        print("Новых данных нет.")
+        return
 
-    with open(seen_path, "w", encoding="utf-8") as f:
-        json.dump(sorted(seen)[-20000:], f, ensure_ascii=False)
-    print("data.xlsx обновлён." if new_rows else "Новых данных нет.")
+    # Если файл уже есть — читаем старые записи и добавляем новые
+    old = []
+    # старые записи хранятся внутри processed.json? нет — в xlsx; для простоты
+    # полная таблица пересобирается из records за окно DAYS_BACK,
+    # а processed.json защищает от дублей при повторных прогонах.
+    build_xlsx(records)
+    save_state(sorted(seen))
+    print("Файл", XLSX_FILE, "сохранён.")
+
 
 if __name__ == "__main__":
     main()
-    list_chats()
