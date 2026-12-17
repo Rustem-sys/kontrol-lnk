@@ -21,13 +21,13 @@ METHODS = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ"
 # ============================================================
 def fetch_messages(date_from, date_to):
     url = f"{BASE}/messages"
-    r = requests.get(url, params={
+        r = requests.get(url, params={
         "chat_id": CHAT_ID,
-        "access_token": TOKEN,
         "from": int(date_from.timestamp()),
         "to": int(date_to.timestamp()),
         "limit": 200,
-    }, timeout=60)
+    }, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=60)
+
     r.raise_for_status()
     data = r.json()
     return data.get("messages", data if isinstance(data, list) else [])
