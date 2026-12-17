@@ -43,8 +43,6 @@ MSK = timezone(timedelta(hours=3))
 # ---------------- МЕТОДЫ КОНТРОЛЯ ----------------
 METHODS = ["ВИК", "ПВК", "МПД", "ПМД", "УЗК", "УЗД", "УЗТ", "МПК",
            "СА", "ЦАН", "ПЦА", "ВД", "РК", "УФК", "ЦД", "ТВ", "МГ"]
-KNOWN = {"ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
-         "ПВК", "МПК", "СА", "ТВ", "МГ"}
 
 methods_alt = "|".join(METHODS)
 METHOD_PAT = r"(?<![А-Яа-яA-Za-z])(" + methods_alt + r")(?![а-яё])"
@@ -619,12 +617,11 @@ def main():
     if concl_sum:
         by_method["Заключений"] = concl_sum
 
-    # По фамилиям: заключения отдельным столбцом + общий итог с ними
+    # По фамилиям: все методы контроля + заключения + общий итог,
+    # сортировка по ИТОГО по убыванию
     if not pivot.empty:
-        base_rows = pivot.drop(index="ВСЕГО")
-        cols_b = [c for c in ["Заключений"] if c in base_rows.columns]
-        by_surname = base_rows[cols_b + ["ИТОГО"]].sort_values("ИТОГО",
-                                                               ascending=False)
+        by_surname = pivot.drop(index="ВСЕГО").sort_values("ИТОГО",
+                                                           ascending=False)
     else:
         by_surname = pd.DataFrame()
 
@@ -685,7 +682,7 @@ def main():
         print("  нет данных за период")
     print()
     if not by_surname.empty:
-        print("ПО ФАМИЛИЯМ за период (Заключений + ИТОГО вкл. заключения):")
+        print("ПО ФАМИЛИЯМ за период (все методы + Заключений + ИТОГО):")
         print(by_surname.to_string())
         print()
     print("Всего строк в накопленной базе:", len(store))
