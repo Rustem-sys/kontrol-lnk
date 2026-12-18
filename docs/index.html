@@ -39,13 +39,12 @@
   <section class="filter-bar">
     <label>С <input type="date" id="date-from"></label>
     <label>По <input type="date" id="date-to"></label>
-    <button id="period-btn" class="btn btn-primary">Показать период</button>
     <label>День <input type="date" id="date-day"></label>
-    <button id="btn-today" class="btn btn-ghost">Сегодня</button>
-    <button id="btn-yesterday" class="btn btn-ghost">Вчера</button>
-    <button id="btn-week" class="btn btn-ghost">Неделя</button>
-    <button id="btn-month" class="btn btn-ghost">Месяц</button>
-    <button id="refresh-btn" class="btn btn-primary">Обновить</button>
+    <button id="period-btn" class="btn btn-primary">Показать период</button>
+    <button class="btn btn-ghost" data-range="today">Сегодня</button>
+    <button class="btn btn-ghost" data-range="yesterday">Вчера</button>
+    <button class="btn btn-ghost" data-range="week">Неделя</button>
+    <button class="btn btn-ghost" data-range="month">Месяц</button>
   </section>
 
   <main class="content">
@@ -62,9 +61,11 @@
     </section>
 
     <section class="panel">
-      <h2>Выработка в часах (количество × норма × коэффициент)</h2>
-      <div class="chart-wrap"><canvas id="chart-hours"></canvas></div>
-      <div id="hours-table-box"></div>
+      <h2>Выработка в часах (норма × коэффициент)</h2>
+      <p id="workout-total" class="workout-total"></p>
+      <div class="chart-wrap"><canvas id="chart-workout-methods"></canvas></div>
+      <div class="chart-wrap"><canvas id="chart-workout-surnames"></canvas></div>
+      <div id="workout-table-box"></div>
     </section>
   </main>
 
