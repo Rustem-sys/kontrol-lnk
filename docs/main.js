@@ -1,23 +1,23 @@
 // Дашборд: таблицы, графики, фильтр по датам, скачивание базы
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
-                      "ПВК", "МПК", "МИ", "МКК", "СА", "ТВ", "МГ", "Заключений"];
+                      "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
 
-// Нормы: метод -> [норма чел*час на 1 измерение, итоговый корректирующий коэффициент]
+// Нормы выработки и корректирующие коэффициенты (как в collect.py)
 const NORMS = {
-  "УЗТ":        [0.020, 2.399],
+  "ВИК":        [0.10, 2.329],
   "ПВК":        [0.367, 2.329],
-  "СА":         [0.03,  1.076],
-  "УЗК":        [0.65,  2.399],
-  "УЗК стыков": [0.65,  2.399],
-  "МИ":         [1.02,  1.507],
-  "ТВ":         [0.06,  1.076],
-  "МГ":         [1.50,  1.076],
-  "РК":         [1.00,  2.399],
-  "ВИК":        [0.10,  2.329],
-  "МПК":        [0.33,  2.189],
-  "МПД":        [0.33,  2.189],
-  "МКК":        [4.00,  1.076]
+  "СА":         [0.03, 1.076],
+  "УЗК":        [0.65, 2.399],
+  "УЗТ":        [0.020, 2.399],
+  "МИ":         [1.02, 1.507],
+  "ТВ":         [0.06, 1.076],
+  "МГ":         [1.50, 1.076],
+  "РК":         [1.00, 2.399],
+  "МПК":        [0.33, 2.189],
+  "МПД":        [0.33, 2.189],
+  "МКК":        [4.00, 1.076],
+  "Заключений": [0.33, 1.100]
 };
 
 // Палитра СИБУР (из брендбука) для графиков
@@ -25,48 +25,31 @@ const SIBUR_COLORS = ["#008C95", "#77E2C3", "#E64B38", "#008DFC", "#FCC217",
                       "#00313C", "#FC786E", "#2E3187", "#00B4A0", "#5BC0DE"];
 
 let factChart = null, surnameChart = null;
-let workoutMethodChart = null, workoutSurnameChart = null;
+let hoursSurnChart = null, hoursMethodChart = null;
 
-function pad2(n) { return String(n).padStart(2, "0"); }
-function iso(d) {
-  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
-}
 function monthRange() {
   const d = new Date();
   const first = new Date(d.getFullYear(), d.getMonth(), 1);
   return { from: iso(first), to: iso(d) };
 }
-
-function setRange(kind) {
+function weekRange() {
   const d = new Date();
-  let from, to;
-  if (kind === "today") {
-    from = to = iso(d);
-  } else if (kind === "yesterday") {
-    const y = new Date(d); y.setDate(d.getDate() - 1);
-    from = to = iso(y);
-  } else if (kind === "week") {
-    const shift = (d.getDay() + 6) % 7; // 0 = понедельник
-    const mon = new Date(d); mon.setDate(d.getDate() - shift);
-    from = iso(mon); to = iso(d);
-  } else { // month
-    const first = new Date(d.getFullYear(), d.getMonth(), 1);
-    from = iso(first); to = iso(d);
-  }
-  document.getElementById("date-from").value = from;
-  document.getElementById("date-to").value = to;
-  const dayInput = document.getElementById("date-day");
-  if (dayInput) dayInput.value = "";
-  loadReport();
+  const day = (d.getDay() + 6) % 7; // понедельник = 0
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day);
+  return { from: iso(monday), to: iso(d) };
+}
+function iso(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
+         "-" + String(d.getDate()).padStart(2, "0");
 }
 
 async function loadReport() {
   const factBox = document.getElementById("fact-table-box");
   const surnBox = document.getElementById("surname-table-box");
-  const workBox = document.getElementById("workout-table-box");
+  const hoursBox = document.getElementById("hours-table-box");
   factBox.innerHTML = '<div class="loading">Загружаю данные…</div>';
   surnBox.innerHTML = "";
-  workBox.innerHTML = "";
+  hoursBox.innerHTML = "";
 
   const from = document.getElementById("date-from").value;
   const to = document.getElementById("date-to").value;
@@ -98,44 +81,50 @@ async function loadReport() {
       surnBox.innerHTML = tableHTML(header, body, ["name"].concat(cols.map(() => "num")));
     }
 
-    // --- Выработка в часах ---
-    const methodCols = cols.filter(c => c !== "ИТОГО" && c !== "Заключений" && NORMS[c]);
-    const wRows = rows.map(r => {
-      let h = 0;
-      methodCols.forEach(c => { h += (r[c] || 0) * NORMS[c][0] * NORMS[c][1]; });
-      return { name: r["Фамилия"], hours: Math.round(h * 100) / 100 };
-    }).filter(r => r.hours > 0).sort((a, b) => b.hours - a.hours);
+    // --- Панель «Выработка в часах»: считаем сами за выбранный период ---
+    let hoursData = [];
+    let methodHours = [];
+    if (rows.length) {
+      hoursData = rows
+        .map(r => {
+          let s = 0;
+          cols.forEach(c => {
+            const n = NORMS[c.replace(" стыков", "")];
+            if (n) s += (r[c] || 0) * n[0] * n[1];
+          });
+          return [r["Фамилия"], s];
+        })
+        .filter(x => x[1] > 0);
+      hoursData.sort((a, b) => b[1] - a[1]);
 
-    const wMethod = methodCols.map(c => {
-      const s = rows.reduce((acc, r) => acc + (r[c] || 0) * NORMS[c][0] * NORMS[c][1], 0);
-      return [c, Math.round(s * 100) / 100];
-    }).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
-
-    const total = Math.round(wRows.reduce((s, r) => s + r.hours, 0) * 100) / 100;
-    const totalBox = document.getElementById("workout-total");
-    if (totalBox) {
-      totalBox.textContent = wRows.length
-        ? "Итого за период: " + fmt(total) + " чел·час"
-        : "";
+      methodHours = cols
+        .map(c => {
+          const n = NORMS[c.replace(" стыков", "")];
+          if (!n) return null;
+          const total = rows.reduce((s, r) => s + (r[c] || 0) * n[0] * n[1], 0);
+          return [c, total];
+        })
+        .filter(x => x && x[1] > 0);
+      methodHours.sort((a, b) => b[1] - a[1]);
     }
 
-    if (wRows.length === 0) {
-      workBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    if (hoursData.length === 0) {
+      hoursBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
     } else {
-      workBox.innerHTML = tableHTML(["Фамилия", "Выработка, чел·час"],
-        wRows.map(r => [r.name, fmt(r.hours)]).concat([["ВСЕГО", fmt(total)]]),
-        ["name", "num"]);
+      const total = hoursData.reduce((s, x) => s + x[1], 0);
+      let html = tableHTML(["Фамилия", "Выработка, чел·час"],
+        hoursData.map(([n, v]) => [n, fmt(v)]), ["name", "num"]);
+      const sumRow = [["ВСЕГО", fmt(total)]];
+      html += tableHTML(["", "Чел·час за период"], sumRow, ["", "num"]);
+      hoursBox.innerHTML = html;
     }
 
-    drawCharts(fact, rows, cols);
-    drawWorkoutCharts(wMethod, wRows);
+    drawCharts(fact, rows, cols, hoursData, methodHours);
   } catch (e) {
     factBox.innerHTML = "";
-    surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
+    surnBox.innerHTML = "";
+    hoursBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
       '<br>Если вы только что заливали файлы — подождите пару минут, GitHub обновляет кеш.</div>';
-    workBox.innerHTML = "";
-    if (workoutMethodChart) { workoutMethodChart.destroy(); workoutMethodChart = null; }
-    if (workoutSurnameChart) { workoutSurnameChart.destroy(); workoutSurnameChart = null; }
   }
 }
 
@@ -156,11 +145,11 @@ function tableHTML(header, body, classes) {
   return html;
 }
 
-function drawCharts(fact, rows, cols) {
+function drawCharts(fact, rows, cols, hoursData, methodHours) {
   // График 1: фактически проведено по видам контроля
   const ctx1 = document.getElementById("chart-fact");
   if (factChart) factChart.destroy();
-  if (fact.length) {
+  if (ctx1 && fact.length) {
     factChart = new Chart(ctx1, {
       type: "bar",
       data: {
@@ -186,7 +175,7 @@ function drawCharts(fact, rows, cols) {
   // График 2: по фамилиям — контроль и заключения отдельными цветами
   const ctx2 = document.getElementById("chart-surnames");
   if (surnameChart) surnameChart.destroy();
-  if (rows.length) {
+  if (ctx2 && rows.length) {
     const methodCols = cols.filter(c => c !== "ИТОГО" && c !== "Заключений");
     surnameChart = new Chart(ctx2, {
       type: "bar",
@@ -211,25 +200,51 @@ function drawCharts(fact, rows, cols) {
         responsive: true,
         plugins: { legend: { labels: { color: "#00313C" } } },
         scales: {
-          x: { stacked: false, grid: { display: false }, ticks: { color: "#00313C" } },
+          x: { stacked: false, grid: { display: false },
+               ticks: { color: "#00313C", maxRotation: 60, minRotation: 45 } },
           y: { stacked: false, grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } }
         }
       }
     });
   }
-}
 
-function drawWorkoutCharts(wMethod, wRows) {
-  // График 3: общий по всем — чел*час по каждому методу контроля
-  const ctxM = document.getElementById("chart-workout-methods");
-  if (workoutMethodChart) workoutMethodChart.destroy();
-  if (wMethod.length) {
-    workoutMethodChart = new Chart(ctxM, {
+  // График 3: выработка в часах — по ВСЕМ фамилиям
+  const ctx3 = document.getElementById("chart-hours-surnames");
+  if (hoursSurnChart) hoursSurnChart.destroy();
+  if (ctx3 && hoursData && hoursData.length) {
+    hoursSurnChart = new Chart(ctx3, {
       type: "bar",
       data: {
-        labels: wMethod.map(x => x[0]),
+        labels: hoursData.map(x => x[0]),
         datasets: [{
-          data: wMethod.map(x => x[1]),
+          data: hoursData.map(x => x[1]),
+          backgroundColor: "#77E2C3",
+          borderRadius: 4
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { grid: { display: false },
+               ticks: { color: "#00313C", maxRotation: 60, minRotation: 45,
+                        autoSkip: false } },
+          y: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } }
+        }
+      }
+    });
+  }
+
+  // График 4: общий — суммарные чел·час по каждому методу контроля
+  const ctx4 = document.getElementById("chart-hours-methods");
+  if (hoursMethodChart) hoursMethodChart.destroy();
+  if (ctx4 && methodHours && methodHours.length) {
+    hoursMethodChart = new Chart(ctx4, {
+      type: "bar",
+      data: {
+        labels: methodHours.map(x => x[0]),
+        datasets: [{
+          data: methodHours.map(x => x[1]),
           backgroundColor: "#008C95",
           borderRadius: 4
         }]
@@ -245,51 +260,47 @@ function drawWorkoutCharts(wMethod, wRows) {
       }
     });
   }
-
-  // График 4: по всем фамилиям — выработка каждого, сверху лидеры
-  const ctxS = document.getElementById("chart-workout-surnames");
-  if (workoutSurnameChart) workoutSurnameChart.destroy();
-  if (wRows.length) {
-    workoutSurnameChart = new Chart(ctxS, {
-      type: "bar",
-      data: {
-        labels: wRows.map(r => r.name),
-        datasets: [{
-          label: "чел·час",
-          data: wRows.map(r => r.hours),
-          backgroundColor: "#77E2C3",
-          borderRadius: 4
-        }]
-      },
-      options: {
-        responsive: true,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: {
-            grid: { display: false },
-            ticks: { color: "#00313C", autoSkip: false, maxRotation: 60, minRotation: 45 }
-          },
-          y: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } }
-        }
-      }
-    });
-  }
 }
 
-document.getElementById("period-btn").addEventListener("click", loadReport);
-document.querySelectorAll("[data-range]").forEach(btn => {
-  btn.addEventListener("click", () => setRange(btn.dataset.range));
+// --- Выбор конкретного дня: подставляем его в период «С» и «По» и обновляем ---
+function applyDay() {
+  const v = document.getElementById("date-day").value;
+  if (!v) return;
+  document.getElementById("date-from").value = v;
+  document.getElementById("date-to").value = v;
+  loadReport();
+}
+document.getElementById("day-btn").addEventListener("click", applyDay);
+document.getElementById("date-day").addEventListener("change", applyDay);
+// Быстрые кнопки: сегодняшний и вчерашний день
+document.getElementById("today-btn").addEventListener("click", () => {
+  document.getElementById("date-day").value = iso(new Date());
+  applyDay();
 });
-const dayInput = document.getElementById("date-day");
-if (dayInput) {
-  dayInput.addEventListener("change", e => {
-    const v = e.target.value;
-    if (!v) return;
-    document.getElementById("date-from").value = v;
-    document.getElementById("date-to").value = v;
-    loadReport();
-  });
-}
+document.getElementById("yesterday-btn").addEventListener("click", () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  document.getElementById("date-day").value = iso(d);
+  applyDay();
+});
+// Кнопка «Неделя»: с понедельника текущей недели по сегодня
+document.getElementById("week-btn").addEventListener("click", () => {
+  const r = weekRange();
+  document.getElementById("date-from").value = r.from;
+  document.getElementById("date-to").value = r.to;
+  document.getElementById("date-day").value = "";
+  loadReport();
+});
+// Возврат к периоду «текущий месяц»
+document.getElementById("month-btn").addEventListener("click", () => {
+  const r = monthRange();
+  document.getElementById("date-from").value = r.from;
+  document.getElementById("date-to").value = r.to;
+  document.getElementById("date-day").value = "";
+  loadReport();
+});
+
+document.getElementById("refresh-btn").addEventListener("click", loadReport);
 document.getElementById("download-btn").addEventListener("click", () => {
   window.open(DATA_DOWNLOAD_URL, "_blank");
 });
