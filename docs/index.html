@@ -3,144 +3,146 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ЛНК — дашборд контроля</title>
+<title>Дашборд контроля</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root {
-    --sibur-dark: #00313C;
-    --sibur-teal: #008C95;
-    --sibur-mint: #77E2C3;
-    --sibur-red: #E64B38;
-    --bg: #F2F7F7;
-    --card: #FFFFFF;
+    --dark: #00313C;
+    --teal: #008C95;
+    --mint: #77E2C3;
+    --red: #E64B38;
+    --bg: #F4F7F8;
     --line: #E6EEEF;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; background: var(--bg); color: var(--sibur-dark);
-    font-family: Arial, Helvetica, sans-serif; font-size: 15px;
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    font-family: "PT Sans", Arial, sans-serif;
+    color: var(--dark);
   }
-  header {
-    background: var(--sibur-dark); color: #fff; padding: 14px 16px;
+  main { max-width: 980px; margin: 0 auto; }
+  .filters {
+    background: #fff;
+    border-radius: 16px;
+    padding: 14px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
   }
-  header h1 { margin: 0; font-size: 19px; font-weight: 700; }
-  header p { margin: 4px 0 0; font-size: 12px; opacity: .75; }
-  main { max-width: 1100px; margin: 0 auto; padding: 14px; }
+  .filters input[type="date"] {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px;
+    font-size: 15px;
+    color: var(--dark);
+  }
+  .filters button {
+    border: none;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 14px;
+    cursor: pointer;
+    background: #EAF5F6;
+    color: var(--dark);
+  }
+  .filters button.primary { background: var(--teal); color: #fff; }
   section {
-    background: var(--card); border-radius: 12px; padding: 14px;
-    margin-bottom: 14px; box-shadow: 0 1px 4px rgba(0,49,60,.08);
+    background: #fff;
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 14px;
   }
   h2 {
-    margin: 0 0 4px; font-size: 17px; color: var(--sibur-dark);
-    border-left: 4px solid var(--sibur-mint); padding-left: 10px;
+    margin: 0 0 12px;
+    font-size: 18px;
+    line-height: 1.3;
+    padding-left: 10px;
+    border-left: 4px solid var(--teal);
   }
-  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  .filters label { font-size: 13px; color: #567; }
-  input[type="date"], select, input[type="number"] {
-    border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px;
-    font-size: 14px; color: var(--sibur-dark); background: #fff;
-  }
-  .btn {
-    border: none; border-radius: 8px; padding: 8px 14px; font-size: 14px;
-    cursor: pointer; background: #EAF4F4; color: var(--sibur-dark);
-  }
-  .btn.primary { background: var(--sibur-teal); color: #fff; }
-  .btn.small { font-size: 12px; padding: 5px 10px; margin-top: 8px; }
-  .btn:active { opacity: .85; }
-  table.report { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+  .hint { font-size: 13px; color: #5b6b70; margin: 0 0 10px; }
+  .table-scroll { overflow-x: auto; }
+  table.report { border-collapse: collapse; width: 100%; font-size: 14px; }
   table.report th {
-    background: var(--sibur-dark); color: #fff; padding: 7px 8px;
-    text-align: left; font-weight: 600; white-space: nowrap;
+    background: var(--dark);
+    color: #fff;
+    padding: 8px 10px;
+    text-align: left;
+    white-space: nowrap;
+    font-weight: 600;
   }
-  table.report td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
-  table.report td.num, table.report th.num { text-align: right; white-space: nowrap; }
-  table.report tr:nth-child(even) td { background: #F7FBFB; }
-  .chart-box { position: relative; height: 320px; margin-top: 12px; }
-  .loading, .empty { color: #678; font-size: 14px; padding: 10px 2px; }
-  .error {
-    color: var(--sibur-red); font-size: 14px; padding: 10px;
-    background: #FDEEEB; border-radius: 8px;
+  table.report td { padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  td.total, th.total { background: #EAF5F6; font-weight: 600; }
+  tr.grand td { font-weight: 700; border-top: 2px solid var(--dark); }
+  .hours-col { min-width: 92px; }
+  .hours-input {
+    width: 80px;
+    padding: 6px 8px;
+    border: 1px solid var(--teal);
+    border-radius: 8px;
+    font-size: 14px;
+    color: var(--dark);
+    text-align: right;
   }
-  .workout-total { font-size: 15px; padding: 4px 2px 8px; }
-  .time-form {
-    display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 10px;
-  }
-  .tf-field { display: flex; flex-direction: column; gap: 4px; }
-  .tf-field label { font-size: 12px; color: #567; }
-  .time-entries { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 6px;
-    background: #EAF4F4; border-radius: 16px; padding: 5px 10px; font-size: 13px;
-  }
-  .chip.muted { opacity: .45; }
-  .chip-x {
-    border: none; background: transparent; color: var(--sibur-red);
-    font-size: 15px; cursor: pointer; padding: 0 2px; line-height: 1;
-  }
-  .hint { font-size: 12px; color: #678; margin: 10px 0 0; }
-  footer { text-align: center; font-size: 12px; color: #789; padding: 10px 0 24px; }
+  .hours-input:focus { outline: 2px solid var(--teal); }
+  .chart-wrap { position: relative; width: 100%; }
+  .loading, .empty, .error { font-size: 14px; padding: 10px 0; }
+  .error { color: var(--red); background: #FDECEA; border-radius: 8px; padding: 10px; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Лаборатория неразрушающего контроля — дашборд</h1>
-  <p>Данные обновляются автоматически по расписанию GitHub Actions</p>
-</header>
 <main>
-  <section>
-    <h2>Период</h2>
-    <div class="filters">
-      <label>с</label><input type="date" id="date-from">
-      <label>по</label><input type="date" id="date-to">
-      <button class="btn primary" id="period-btn">Показать</button>
-      <button class="btn" id="today-btn">Сегодня</button>
-      <button class="btn" id="yesterday-btn">Вчера</button>
-      <button class="btn" id="week-btn">Неделя</button>
-      <button class="btn" id="month-btn">Месяц</button>
-      <input type="date" id="date-day" title="Отдельный день">
-      <button class="btn" id="refresh-btn">Обновить</button>
-      <button class="btn" id="download-btn">Скачать базу (xlsx)</button>
-    </div>
-  </section>
+
+  <div class="filters">
+    <label>с <input type="date" id="date-from"></label>
+    <label>по <input type="date" id="date-to"></label>
+    <button id="period-btn" class="primary">Обновить</button>
+    <button id="today-btn">Сегодня</button>
+    <button id="yesterday-btn">Вчера</button>
+    <button id="week-btn">Неделя</button>
+    <button id="month-btn">Месяц</button>
+    <input type="date" id="date-day" title="Отдельный день">
+    <button id="refresh-btn">Обновить данные</button>
+    <button id="download-btn">Скачать базу (xlsx)</button>
+  </div>
 
   <section>
     <h2>Проведено фактически по видам контроля</h2>
     <div id="fact-table-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chart-box"><canvas id="chart-fact"></canvas></div>
+    <div class="chart-wrap" style="height:300px"><canvas id="chart-fact"></canvas></div>
   </section>
 
   <section>
     <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
     <div id="surname-table-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chart-box" id="surn-chart-wrap"><canvas id="chart-surnames"></canvas></div>
+    <div id="surn-chart-wrap" class="chart-wrap" style="height:260px"><canvas id="chart-surnames"></canvas></div>
   </section>
 
   <section>
-    <h2>Выработка в часах (по коэффициенту)</h2>
-    <div id="workout-total" class="workout-total"></div>
-    <div class="chart-box" id="wrap-workout-surnames"><canvas id="chart-workout-surnames"></canvas></div>
-    <div class="chart-box" id="wrap-workout-methods"><canvas id="chart-workout-methods"></canvas></div>
-    <div id="workout-table-box"></div>
+    <h2>Выработка в часах (норма × коэффициент)</h2>
+    <div id="workout-total" class="hint"></div>
+    <div id="wrap-workout-surnames" class="chart-wrap" style="height:280px"><canvas id="chart-workout-surnames"></canvas></div>
   </section>
 
   <section>
-    <h2>Внесение фактически отработанного времени</h2>
-    <div id="time-box"><div class="loading">Загружаю…</div></div>
+    <h2>Выработка по методам, часы и процент</h2>
+    <p class="hint">чел·час по нормам · впишите фактически отработанные часы в столбец «Факт, часы» — процент посчитается сразу. Часы хранятся только на вашем устройстве.</p>
+    <div id="summary-table-box"><div class="loading">Загружаю данные…</div></div>
+    <div id="wrap-summary" class="chart-wrap" style="height:280px; margin-top:14px"><canvas id="chart-summary"></canvas></div>
   </section>
 
   <section>
-    <h2>Процент выработки</h2>
-    <p class="hint">Процент = норма чел·час ÷ факт часы × 100. 100% — работа ровно по норме.</p>
-    <div id="percent-table-box"><div class="loading">Загружаю…</div></div>
+    <h2>Выработка по методам (общая)</h2>
+    <div class="chart-wrap" style="height:320px"><canvas id="chart-workout-methods"></canvas></div>
+    <div id="workout-table-box" style="margin-top:14px"></div>
   </section>
 
-  <section>
-    <h2>Норма времени по методам, чел·час</h2>
-    <div id="meth-time-table-box"><div class="loading">Загружаю…</div></div>
-  </section>
 </main>
-<footer>СИБУР · лаборатория неразрушающего контроля</footer>
 <script src="main.js"></script>
 </body>
 </html>
