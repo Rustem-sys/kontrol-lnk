@@ -40,12 +40,12 @@
     <label>С <input type="date" id="date-from"></label>
     <label>По <input type="date" id="date-to"></label>
     <label>День <input type="date" id="date-day"></label>
-    <button id="day-btn" class="btn btn-ghost">Показать день</button>
-    <button id="today-btn" class="btn btn-ghost">Сегодня</button>
-    <button id="yesterday-btn" class="btn btn-ghost">Вчера</button>
-    <button id="week-btn" class="btn btn-ghost">Неделя</button>
-    <button id="month-btn" class="btn btn-ghost">Месяц</button>
-    <button id="refresh-btn" class="btn btn-primary">Показать период</button>
+    <button id="show-period-btn" class="btn btn-primary">Показать период</button>
+    <button id="btn-today" class="btn btn-ghost">Сегодня</button>
+    <button id="btn-yesterday" class="btn btn-ghost">Вчера</button>
+    <button id="btn-week" class="btn btn-ghost">Неделя</button>
+    <button id="btn-month" class="btn btn-primary">Месяц</button>
+    <button id="refresh-btn" class="btn btn-ghost">Обновить</button>
   </section>
 
   <main class="content">
@@ -63,9 +63,12 @@
 
     <section class="panel">
       <h2>Выработка в часах (норма × коэффициент)</h2>
-      <div class="chart-wrap"><canvas id="chart-hours-surnames"></canvas></div>
-      <div class="chart-wrap"><canvas id="chart-hours-methods"></canvas></div>
-      <div id="hours-table-box"></div>
+      <p id="workout-total" class="workout-total"></p>
+      <h3>По всем фамилиям</h3>
+      <div class="chart-wrap"><canvas id="chart-workout-surnames"></canvas></div>
+      <h3>Общая по всем — по методам контроля</h3>
+      <div class="chart-wrap"><canvas id="chart-workout-methods"></canvas></div>
+      <div id="workout-table-box"></div>
     </section>
   </main>
 
@@ -81,6 +84,8 @@
   const r = monthRange();
   document.getElementById("date-from").value = r.from;
   document.getElementById("date-to").value = r.to;
+  // Ограничим поле «День» сегодняшней датой
+  document.getElementById("date-day").max = r.to;
 </script>
 </body>
 </html>
