@@ -7,9 +7,10 @@ const DATA_URLS = [
   "https://rustem-sys.github.io/data.xlsx",
   "https://raw.githubusercontent.com/rustem-sys/kontrol-lnk/main/data.xlsx"
 ];
+// codes.json лежит в корне репозитория — ищем его там
 const CODES_URLS = [
-  "https://rustem-sys.github.io/kontrol-lnk/codes.json",
-  "https://rustem-sys.github.io/codes.json"
+  "https://raw.githubusercontent.com/rustem-sys/kontrol-lnk/main/codes.json",
+  "https://rustem-sys.github.io/kontrol-lnk/codes.json"
 ];
 let DATA_DOWNLOAD_URL = DATA_URLS[0];
 
