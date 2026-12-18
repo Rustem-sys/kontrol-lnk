@@ -17,29 +17,38 @@ let DATA_DOWNLOAD_URL = DATA_URLS[0];
 // ===== Роли: полные данные видят только эти фамилии (как в codes.json) =====
 const MANAGERS = ["Салахов", "Мазитов", "Калачев", "Евстафьев"];
 
-// Приветствия: имя и отчество по фамилии (20 сотрудников)
+// ===== Справочник приветствий: имя и отчество вместо фамилии =====
 const FULL_NAMES = {
-  "Евстафьев":      "Сергей Александрович",
-  "Сафин":          "Марат Фаритович",
-  "Хаметсафина":    "Айгуль Газинуровна",
-  "Мухамедзянова":  "Лейсан Камилевна",
-  "Хадеева":        "Гульнара Хазимулловна",
-  "Ахметзянова":    "Ольга Валентиновна",
-  "Зарипова":       "Фирдиса Магсумовна",
-  "Петров":         "Василий Николаевич",
-  "Миронов":        "Артем Александрович",
-  "Зименкова":      "Евгения Анатольевна",
-  "Абдуллин":       "Ильмир Рустемович",
-  "Степанов":       "Николай Викторович",
-  "Арифуллин":      "Илдар Минсагитович",
-  "Шустов":         "Андрей Вадимович",
-  "Мазитов":        "Руслан Маратович",
-  "Аскаров":        "Альберт Ильдарович",
-  "Калачев":        "Дмитрий Александрович",
-  "Салахов":        "Рустем Рамилевич",
-  "Косенков":       "Александр Анатольевич",
-  "Кедров":         "Илья Сергеевич"
+  "Евстафьев":     "Сергей Александрович",
+  "Сафин":         "Марат Фаритович",
+  "Хаметсафина":   "Айгуль Газинуровна",
+  "Мухамедзянова": "Лейсан Камилевна",
+  "Хадеева":       "Гульнара Хазимулловна",
+  "Ахметзянова":   "Ольга Валентиновна",
+  "Зарипова":      "Фирдиса Магсумовна",
+  "Петров":        "Василий Николаевич",
+  "Миронов":       "Артем Александрович",
+  "Зименкова":     "Евгения Анатольевна",
+  "Абдуллин":      "Ильмир Рустемович",
+  "Степанов":      "Николай Викторович",
+  "Арифуллин":     "Илдар Минсагитович",
+  "Шустов":        "Андрей Вадимович",
+  "Мазитов":       "Руслан Маратович",
+  "Аскаров":       "Альберт Ильдарович",
+  "Калачев":       "Дмитрий Александрович",
+  "Салахов":       "Рустем Рамилевич",
+  "Косенков":      "Александр Анатольевич",
+  "Кедров":        "Илья Сергеевич"
 };
+let LOGIN_DISPLAY = "";
+
+// Приветствие: из справочника по фамилии, иначе — всё после первого слова
+function displayFor(surname, fio) {
+  const key = Object.keys(FULL_NAMES).find(k => norm(k) === norm(surname));
+  if (key) return FULL_NAMES[key];
+  const rest = String(fio || surname).trim().split(/\s+/).slice(1).join(" ");
+  return rest || surname;
+}
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
                       "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
@@ -62,11 +71,13 @@ const NORMS = {
   "Заключений":  [0.33,  1.100]
 };
 
+// Порог выработки: ниже — оранжевый, 85% и выше — зелёный
+const PCT_TARGET = 85;
+
 // Палитра СИБУР для графиков
-const C_TEAL = "#008C95", C_MINT = "#77E2C3", C_ORANGE = "#E64B38", C_DARK = "#00313C";
+const C_TEAL = "#008C95", C_MINT = "#77E2C3", C_ORANGE = "#E64B38", C_DARK = "#00313C", C_GREEN = "#0E7A62";
 
 let LOGIN_NAME = "";
-let LOGIN_DISPLAY = "";  // имя и отчество для приветствия
 let IS_MANAGER = false;
 
 let factChart = null, surnameChart = null, workoutSurnChart = null,
@@ -78,7 +89,11 @@ const SESSION_KEY = "lnk_session_v1";
 function loadSession() {
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY));
-    if (s && s.name) { LOGIN_NAME = s.name; LOGIN_DISPLAY = displayNameFor(LOGIN_NAME, LOGIN_NAME); IS_MANAGER = !!s.manager; return true; }
+    if (s && s.name) {
+      LOGIN_NAME = s.name; IS_MANAGER = !!s.manager;
+      LOGIN_DISPLAY = displayFor(LOGIN_NAME, LOGIN_NAME);
+      return true;
+    }
   } catch (e) {}
   return false;
 }
@@ -89,12 +104,6 @@ function clearSession() {
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
 }
 function norm(s) { return String(s || "").trim().toLowerCase(); }
-
-function displayNameFor(surname, fallback) {
-  const s = norm(surname);
-  for (const k in FULL_NAMES) { if (norm(k) === s) return FULL_NAMES[k]; }
-  return fallback || surname;
-}
 
 // ===== Вход =====
 async function loadCodes() {
@@ -122,11 +131,10 @@ async function tryLogin() {
       msg.textContent = "Неверный табельный номер или код";
       return;
     }
-    const fio = person.fio || tab;
-    LOGIN_NAME = String(fio).trim().split(/\s+/)[0] || tab;  // рабочая фамилия (для данных и роли)
-    LOGIN_DISPLAY = displayNameFor(LOGIN_NAME,
-      String(fio).indexOf(" ") > -1 ? String(fio).slice(String(fio).indexOf(" ") + 1) : fio);
+    // рабочая фамилия — первое слово ФИО из codes.json
+    LOGIN_NAME = String(person.fio || tab).trim().split(/\s+/)[0] || tab;
     IS_MANAGER = MANAGERS.some(m => norm(m) === norm(LOGIN_NAME));
+    LOGIN_DISPLAY = displayFor(LOGIN_NAME, person.fio);
     saveSession();
     showReport();
   } catch (e) {
@@ -136,7 +144,7 @@ async function tryLogin() {
 
 function logout() {
   clearSession();
-  LOGIN_NAME = ""; LOGIN_DISPLAY = ""; IS_MANAGER = false;
+  LOGIN_NAME = ""; IS_MANAGER = false; LOGIN_DISPLAY = "";
   document.getElementById("report-screen").style.display = "none";
   document.getElementById("login-screen").style.display = "flex";
   document.getElementById("code").value = "";
@@ -262,10 +270,8 @@ function fmt(n) {
   return String(Math.round(n * 100) / 100).replace(".", ",");
 }
 function pctClass(p) {
-  if (p >= 100) return "pct-bad";     // переработка — выделить
-  if (p >= 80) return "pct-good";
-  if (p >= 50) return "pct-warn";
-  return "pct-bad";
+  if (p >= PCT_TARGET) return "pct-good";   // выработка в норме — зелёный
+  return "pct-bad";                          // ниже нормы — оранжевый
 }
 
 // ===== Загрузка и отрисовка =====
@@ -699,7 +705,7 @@ function drawWorkout(pivot) {
   surnBox.innerHTML = '<div class="tblwrap">' + tableHTML(["Фамилия", "Выработка, чел·час"], body, ["left", "num"]) + "</div>";
 }
 
-// Топ-график: при внесённых часах — проценты, иначе чел·часы
+// Топ-график: при внесённых часах — проценты (окраска по порогу 85%), иначе чел·часы
 function drawTopChart(summ, from, to) {
   const ctx = document.getElementById("chart-top");
   const wrap = document.getElementById("wrap-top");
@@ -708,9 +714,11 @@ function drawTopChart(summ, from, to) {
   wrap.style.display = "";
 
   const hasFact = anyFactInPeriod(from, to);
-  const values = summ.map(r => hasFact
-    ? (hoursInPeriod(r.name, from, to) > 0 ? r.total / hoursInPeriod(r.name, from, to) * 100 : 0)
-    : r.total);
+  const values = summ.map(r => {
+    if (!hasFact) return r.total;
+    const f = hoursInPeriod(r.name, from, to);
+    return f > 0 ? r.total / f * 100 : 0;
+  });
   const sorted = summ.map((r, i) => ({ name: r.name, v: values[i] }))
     .sort((a, b) => a.v - b.v);   // лидер окажется сверху
   const maxV = sorted[sorted.length - 1].v;
@@ -721,7 +729,10 @@ function drawTopChart(summ, from, to) {
       labels: sorted.map(x => x.name),
       datasets: [{
         data: sorted.map(x => x.v),
-        backgroundColor: sorted.map(x => x.v === maxV ? C_DARK : C_MINT),
+        // в режиме процентов: ниже 85% — оранжевый, 85% и выше — зелёный
+        backgroundColor: sorted.map(x => hasFact
+          ? (x.v >= PCT_TARGET ? C_GREEN : C_ORANGE)
+          : (x.v === maxV ? C_DARK : C_MINT)),
         borderRadius: 4
       }]
     },
