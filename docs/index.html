@@ -39,6 +39,11 @@
   <section class="filter-bar">
     <label>С <input type="date" id="date-from"></label>
     <label>По <input type="date" id="date-to"></label>
+    <label>День <input type="date" id="date-day"></label>
+    <button id="day-btn" class="btn btn-ghost">Показать день</button>
+    <button id="today-btn" class="btn btn-ghost">Сегодня</button>
+    <button id="yesterday-btn" class="btn btn-ghost">Вчера</button>
+    <button id="month-btn" class="btn btn-ghost">Месяц</button>
     <button id="refresh-btn" class="btn btn-primary">Обновить</button>
   </section>
 
@@ -58,7 +63,7 @@
     <section class="panel">
       <h2>Выработка в часах (норма × коэффициент)</h2>
       <div class="chart-wrap"><canvas id="chart-hours"></canvas></div>
-      <div id="norm-table-box"></div>
+      <div id="hours-table-box"></div>
     </section>
   </main>
 
