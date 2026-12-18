@@ -1,23 +1,26 @@
-// Дашборд: таблицы, графики, фильтр по датам, выбор конкретного дня, скачивание базы
+// Дашборд: таблицы, графики, фильтр по датам/дню/периоду,
+// выработка в часах (норма x коэффициент), скачивание базы
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
-                      "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
+                      "ПВК", "МПК", "МИ", "МКК", "СА", "ТВ", "МГ", "Заключений"];
 
-// Нормы выработки и корректирующие коэффициенты (как в collect.py)
+// Норма времени на проведение измерения 1 специалистом ЭКСПЕРТНО (чел*час)
+// и итоговый корректирующий коэффициент — на 1 ед. контроля
 const NORMS = {
-  "ВИК":        [0.10, 2.329],
-  "ПВК":        [0.367, 2.329],
-  "СА":         [0.03, 1.076],
-  "УЗК":        [0.65, 2.399],
-  "УЗТ":        [0.020, 2.399],
-  "МИ":         [1.02, 1.507],
-  "ТВ":         [0.06, 1.076],
-  "МГ":         [1.50, 1.076],
-  "РК":         [1.00, 2.399],
-  "МПК":        [0.33, 2.189],
-  "МПД":        [0.33, 2.189],
-  "МКК":        [4.00, 1.076],
-  "Заключений": [0.33, 1.100]
+  "УЗТ":         { norm: 0.020, k: 2.399 },
+  "ПВК":         { norm: 0.367, k: 2.329 },
+  "СА":          { norm: 0.03,  k: 1.076 },
+  "УЗК":         { norm: 0.65,  k: 2.399 },
+  "УЗК стыков":  { norm: 0.65,  k: 2.399 },
+  "МИ":          { norm: 1.02,  k: 1.507 },
+  "ТВ":          { norm: 0.06,  k: 1.076 },
+  "МГ":          { norm: 1.50,  k: 1.076 },
+  "РК":          { norm: 1.00,  k: 2.399 },
+  "ВИК":         { norm: 0.10,  k: 2.329 },
+  "МПК":         { norm: 0.33,  k: 2.189 },
+  "МПД":         { norm: 0.33,  k: 2.189 },
+  "МКК":         { norm: 4.00,  k: 1.076 },
+  "Заключений":  { norm: 0.33,  k: 1.100 }
 };
 
 // Палитра СИБУР (из брендбука) для графиков
@@ -31,9 +34,21 @@ function monthRange() {
   const first = new Date(d.getFullYear(), d.getMonth(), 1);
   return { from: iso(first), to: iso(d) };
 }
+function weekRange() {
+  const d = new Date();
+  const day = (d.getDay() + 6) % 7; // 0 = понедельник
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day);
+  return { from: iso(monday), to: iso(d) };
+}
 function iso(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
          "-" + String(d.getDate()).padStart(2, "0");
+}
+function setRange(from, to) {
+  document.getElementById("date-from").value = from;
+  document.getElementById("date-to").value = to;
+  document.getElementById("date-day").value = "";
+  loadReport();
 }
 
 async function loadReport() {
@@ -51,7 +66,6 @@ async function loadReport() {
     const wb = await fetchWorkbook(DATA_URL);
     const factRows = filterByPeriod(wb["Факт детально"] || [], from, to);
     const detailRows = filterByPeriod(wb["Детально"] || [], from, to);
-    const hoursRows = filterByPeriod(wb["Норма выработка"] || [], from, to);
 
     // --- Таблица «Проведено фактически» ---
     const fact = factByMethod(factRows);
@@ -75,51 +89,82 @@ async function loadReport() {
       surnBox.innerHTML = tableHTML(header, body, ["name"].concat(cols.map(() => "num")));
     }
 
-    // --- Панель «Выработка в часах» ---
-    let hoursData = null;
-    if (hoursRows.length) {
-      // Готовый лист из data.xlsx: первая колонка — фамилия, последняя — итог
-      const header = Object.keys(hoursRows[0]);
-      const nameCol = header[0];
-      const totalCol = header[header.length - 1];
-      hoursData = hoursRows
-        .filter(r => r[nameCol] && r[nameCol] !== "ВСЕГО")
-        .map(r => [r[nameCol], Number(r[totalCol]) || 0])
-        .filter(x => x[1] > 0);
-      hoursData.sort((a, b) => b[1] - a[1]);
-    } else if (rows.length) {
-      // Листа ещё нет — считаем сами по тем же нормам, что и collect.py
-      hoursData = rows
-        .map(r => {
-          let s = 0;
-          cols.forEach(c => {
-            const n = NORMS[c.replace(" стыков", "")];
-            if (n) s += (r[c] || 0) * n[0] * n[1];
-          });
-          return [r["Фамилия"], s];
-        })
-        .filter(x => x[1] > 0);
-      hoursData.sort((a, b) => b[1] - a[1]);
-    }
-
-    if (!hoursData || hoursData.length === 0) {
-      hoursBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
-    } else {
-      const total = hoursData.reduce((s, x) => s + x[1], 0);
-      let html = tableHTML(["Фамилия", "Выработка, чел·час"],
-        hoursData.map(([n, v]) => [n, fmt(v)]), ["name", "num"]);
-      html += '<div class="total-line">Итого за период: <b>' + fmt(total) +
-              '</b> чел·час</div>';
-      hoursBox.innerHTML = html;
-    }
-
-    drawCharts(fact, rows, cols, hoursData);
+    drawCharts(fact, rows, cols);
+    drawHours(detailRows);
   } catch (e) {
     factBox.innerHTML = "";
-    surnBox.innerHTML = "";
-    hoursBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
+    surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
       '<br>Если вы только что заливали файлы — подождите пару минут, GitHub обновляет кеш.</div>';
+    hoursBox.innerHTML = "";
   }
+}
+
+// --- Выработка в часах: количество x норма x коэффициент, по всем методам ---
+function computeHours(detailRows) {
+  const agg = {};
+  detailRows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return; // записи без фамилии (заключения «на всех») не приписываем никому
+    const n = NORMS[r["Вид контроля"]];
+    if (!n) return;
+    const h = (Number(r["Количество"]) || 0) * n.norm * n.k;
+    agg[name] = (agg[name] || 0) + h;
+  });
+  return Object.entries(agg).sort((a, b) => b[1] - a[1]);
+}
+
+// Общая выработка по методам контроля — суммарно по всем сотрудникам
+function computeHoursByMethod(detailRows) {
+  const agg = {};
+  detailRows.forEach(r => {
+    const m = r["Вид контроля"];
+    if (!m) return;
+    const n = NORMS[m];
+    if (!n) return;
+    const h = (Number(r["Количество"]) || 0) * n.norm * n.k;
+    agg[m] = (agg[m] || 0) + h;
+  });
+  return Object.entries(agg).sort((a, b) => b[1] - a[1]);
+}
+
+function drawHours(detailRows) {
+  const ctx = document.getElementById("chart-hours");
+  const box = document.getElementById("hours-table-box");
+  if (hoursChart) hoursChart.destroy();
+  const byMethod = computeHoursByMethod(detailRows);
+  const hrs = computeHours(detailRows);
+  if (hrs.length === 0) {
+    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    return;
+  }
+  // Общий график для всех: суммарная выработка по методам контроля,
+  // без разбивки по фамилиям
+  hoursChart = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: byMethod.map(x => x[0]),
+      datasets: [{
+        label: "чел·час",
+        data: byMethod.map(x => x[1]),
+        backgroundColor: "#77E2C3",
+        borderRadius: 4
+      }]
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } },
+        y: { grid: { display: false }, ticks: { color: "#00313C" } }
+      }
+    }
+  });
+  // Таблица остаётся пофамильной — с общим итогом по всем
+  const total = hrs.reduce((s, x) => s + x[1], 0);
+  const body = hrs.map(x => [x[0], fmt(x[1])]);
+  body.push(["ВСЕГО", fmt(total)]);
+  box.innerHTML = tableHTML(["Фамилия", "Выработка, чел·час"], body, ["name", "num"]);
 }
 
 function tableHTML(header, body, classes) {
@@ -139,7 +184,7 @@ function tableHTML(header, body, classes) {
   return html;
 }
 
-function drawCharts(fact, rows, cols, hoursData) {
+function drawCharts(fact, rows, cols) {
   // График 1: фактически проведено по видам контроля
   const ctx1 = document.getElementById("chart-fact");
   if (factChart) factChart.destroy();
@@ -200,65 +245,33 @@ function drawCharts(fact, rows, cols, hoursData) {
       }
     });
   }
-
-  // График 3: выработка в часах по фамилиям
-  const ctx3 = document.getElementById("chart-hours");
-  if (hoursChart) hoursChart.destroy();
-  if (hoursData && hoursData.length) {
-    hoursChart = new Chart(ctx3, {
-      type: "bar",
-      data: {
-        labels: hoursData.map(x => x[0]),
-        datasets: [{
-          data: hoursData.map(x => x[1]),
-          backgroundColor: "#77E2C3",
-          borderRadius: 4
-        }]
-      },
-      options: {
-        indexAxis: "y",
-        responsive: true,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } },
-          y: { grid: { display: false }, ticks: { color: "#00313C" } }
-        }
-      }
-    });
-  }
 }
 
-// --- Выбор конкретного дня: подставляем его в период «С» и «По» и обновляем ---
-function applyDay() {
-  const v = document.getElementById("date-day").value;
-  if (!v) return;
-  document.getElementById("date-from").value = v;
-  document.getElementById("date-to").value = v;
-  loadReport();
-}
-document.getElementById("day-btn").addEventListener("click", applyDay);
-document.getElementById("date-day").addEventListener("change", applyDay);
-// Быстрые кнопки: сегодняшний и вчерашний день
-document.getElementById("today-btn").addEventListener("click", () => {
-  document.getElementById("date-day").value = iso(new Date());
-  applyDay();
-});
-document.getElementById("yesterday-btn").addEventListener("click", () => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  document.getElementById("date-day").value = iso(d);
-  applyDay();
-});
-// Возврат к периоду «текущий месяц»
-document.getElementById("month-btn").addEventListener("click", () => {
-  const r = monthRange();
-  document.getElementById("date-from").value = r.from;
-  document.getElementById("date-to").value = r.to;
-  document.getElementById("date-day").value = "";
-  loadReport();
-});
-
+// --- Кнопки фильтра ---
 document.getElementById("refresh-btn").addEventListener("click", loadReport);
+document.getElementById("period-btn").addEventListener("click", loadReport);
+document.getElementById("date-day").addEventListener("change", e => {
+  if (!e.target.value) return;
+  setRange(e.target.value, e.target.value); // конкретный день = С и По одной датой
+});
+document.getElementById("btn-today").addEventListener("click", () => {
+  const t = iso(new Date());
+  setRange(t, t);
+});
+document.getElementById("btn-yesterday").addEventListener("click", () => {
+  const d = new Date(); d.setDate(d.getDate() - 1);
+  const y = iso(d);
+  setRange(y, y);
+});
+document.getElementById("btn-week").addEventListener("click", () => {
+  const r = weekRange(); // с понедельника текущей недели
+  setRange(r.from, r.to);
+});
+document.getElementById("btn-month").addEventListener("click", () => {
+  const r = monthRange(); // с начала текущего месяца
+  setRange(r.from, r.to);
+});
+
 document.getElementById("download-btn").addEventListener("click", () => {
   window.open(DATA_DOWNLOAD_URL, "_blank");
 });
