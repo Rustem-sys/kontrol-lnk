@@ -1,7 +1,11 @@
-// Дашборд ЛНК: таблицы, графики, фильтры, выработка в чел·час,
-// сводная таблица с вводом фактических часов и процентом выработки.
+// Дашборд ЛНК: вход по табельному номеру, таблицы, графики, фильтры,
+// выработка в чел·час, сводная таблица с вводом фактических часов и процентом.
 
-// ===== Адреса данных: пробуются по очереди, пока один не ответит =====
+// ===== Настройки =====
+const CODES_URLS = [
+  "https://rustem-sys.github.io/kontrol-lnk/codes.json",
+  "https://raw.githubusercontent.com/rustem-sys/kontrol-lnk/main/codes.json"
+];
 const DATA_URLS = [
   "https://rustem-sys.github.io/kontrol-lnk/data.xlsx",
   "https://rustem-sys.github.io/data.xlsx",
@@ -39,6 +43,76 @@ let factChart = null, surnameChart = null, workoutSurnChart = null,
 
 let allSurnames = [];  // фамилии из данных — для выпадающего списка в форме
 let lastPivot = null;  // последняя сводка «фамилия × метод» для пересчёта
+let LOGIN_NAME = "";   // фамилия вошедшего — для приветствия
+
+// ===== Вход: табельный номер + персональный код из codes.json =====
+const SESSION_KEY = "lnk_session_v1";
+
+function saveSession(tab) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ tab: tab, name: LOGIN_NAME }));
+  } catch (e) { /* хранилище недоступно */ }
+}
+function restoreSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+    if (s && s.tab) { LOGIN_NAME = s.name || s.tab; return s.tab; }
+  } catch (e) { /* пусто */ }
+  return null;
+}
+function logout() {
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* пусто */ }
+  location.reload();
+}
+
+async function loadCodes() {
+  let lastErr = null;
+  for (const url of CODES_URLS) {
+    try {
+      const bust = (url.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
+      const resp = await fetch(url + bust);
+      if (!resp.ok) { lastErr = new Error("Не удалось загрузить список кодов"); continue; }
+      return await resp.json();
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("Не удалось загрузить список кодов");
+}
+
+async function tryLogin() {
+  const tab = document.getElementById("tab-number").value.trim();
+  const code = document.getElementById("code").value.trim();
+  const msg = document.getElementById("login-msg");
+
+  if (!tab || !code) {
+    msg.textContent = "Введите табельный номер и код";
+    return;
+  }
+  try {
+    const codes = await loadCodes();
+    const person = codes[tab];
+    if (!person || String(person.code) !== code) {
+      msg.textContent = "Неверный табельный номер или код";
+      return;
+    }
+    LOGIN_NAME = person.fio || tab;
+    saveSession(tab);
+    document.getElementById("login-screen").style.display = "none";
+    document.getElementById("report-screen").style.display = "block";
+    document.getElementById("hello-name").textContent = LOGIN_NAME;
+    loadReport();   // первый показ — текущий месяц по умолчанию
+  } catch (e) {
+    msg.textContent = "Ошибка: " + e.message;
+  }
+}
+
+document.getElementById("login-btn").addEventListener("click", tryLogin);
+document.getElementById("code").addEventListener("keydown", e => {
+  if (e.key === "Enter") tryLogin();
+});
+document.getElementById("tab-number").addEventListener("keydown", e => {
+  if (e.key === "Enter") document.getElementById("code").focus();
+});
+document.getElementById("logout-btn").addEventListener("click", logout);
 
 // ===== Часы: хранение на устройстве (localStorage) =====
 const TIME_KEY = "lnk_time_entries_v1";
@@ -338,6 +412,20 @@ function workoutByMethod(pivotRows) {
     .sort((a, b) => b[1] - a[1]);
 }
 
+// Читает xlsx по ссылке и возвращает объект {имя_листа: массив строк}
+async function fetchWorkbook(url) {
+  const bust = (url.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
+  const resp = await fetch(url + bust);
+  if (!resp.ok) throw new Error("Не удалось загрузить данные (HTTP " + resp.status + ")");
+  const buf = await resp.arrayBuffer();
+  const wb = XLSX.read(buf, { type: "array" });
+  const out = {};
+  for (const name of wb.SheetNames) {
+    out[name] = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: "" });
+  }
+  return out;
+}
+
 // Пробует адреса по очереди, пока один не ответит
 async function loadWorkbookAny() {
   let lastErr = null;
@@ -351,6 +439,70 @@ async function loadWorkbookAny() {
     }
   }
   throw lastErr || new Error("Файл данных недоступен");
+}
+
+// "17.12.2026" -> Date
+function parseRuDate(s) {
+  if (s instanceof Date) return s;
+  const p = String(s).split(".");
+  if (p.length !== 3) return null;
+  return new Date(+p[2], +p[1] - 1, +p[0]);
+}
+
+// Фильтр строк по периоду
+function filterByPeriod(rows, from, to) {
+  const f = from ? new Date(from + "T00:00:00") : null;
+  const t = to ? new Date(to + "T23:59:59") : null;
+  return rows.filter(r => {
+    const d = parseRuDate(r["Дата"]);
+    if (!d) return false;
+    if (f && d < f) return false;
+    if (t && d > t) return false;
+    return true;
+  });
+}
+
+// Свод «Проведено фактически» по видам контроля за период
+function factByMethod(factRows) {
+  const m = {};
+  factRows.forEach(r => {
+    const k = r["Вид контроля"];
+    m[k] = (m[k] || 0) + (Number(r["Количество"]) || 0);
+  });
+  return Object.entries(m).sort((a, b) => b[1] - a[1]);
+}
+
+// Свод «По фамилиям»: строки — фамилии, столбцы — виды контроля, ИТОГО
+function pivotBySurname(detailRows, methodOrder) {
+  const piv = {};
+  const methods = {};
+  detailRows.forEach(r => {
+    const s = r["Фамилия"] || "Без фамилии";
+    const k = r["Вид контроля"];
+    piv[s] = piv[s] || {};
+    piv[s][k] = (piv[s][k] || 0) + (Number(r["Количество"]) || 0);
+    methods[k] = true;
+  });
+  // порядок столбцов: из порядка collect.py, остальное по алфавиту
+  const cols = [];
+  methodOrder.forEach(m => { if (methods[m]) cols.push(m); delete methods[m]; });
+  Object.keys(methods).sort().forEach(m => cols.push(m));
+
+  const out = Object.entries(piv).map(([surname, vals]) => {
+    const row = { Фамилия: surname };
+    let total = 0;
+    cols.forEach(c => { row[c] = vals[c] || 0; total += vals[c] || 0; });
+    row["ИТОГО"] = total;
+    return row;
+  });
+  out.sort((a, b) => b["ИТОГО"] - a["ИТОГО"]);
+  return { rows: out, cols: cols.concat(["ИТОГО"]) };
+}
+
+// Число -> красивая строка (10 -> "10", 2.5 -> "2,5")
+function fmt(n) {
+  if (Number.isInteger(n)) return String(n);
+  return String(n).replace(".", ",");
 }
 
 async function loadReport() {
@@ -599,5 +751,21 @@ document.getElementById("download-btn").addEventListener("click", () => {
   window.open(DATA_DOWNLOAD_URL, "_blank");
 });
 
+// ===== Старт: по умолчанию — текущий месяц; вход — если не сохранён =====
 loadTime();
+function setDefaultPeriod() {
+  const r = monthRange();
+  document.getElementById("date-from").value = r.from;
+  document.getElementById("date-to").value = r.to;
+}
+const savedTab = restoreSession();
+if (savedTab) {
+  document.getElementById("login-screen").style.display = "none";
+  document.getElementById("report-screen").style.display = "block";
+  document.getElementById("hello-name").textContent = LOGIN_NAME;
+  setDefaultPeriod();
+  loadReport();
+} else {
+  setDefaultPeriod();
+}
 renderTimeBox();
