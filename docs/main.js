@@ -17,6 +17,30 @@ let DATA_DOWNLOAD_URL = DATA_URLS[0];
 // ===== Роли: полные данные видят только эти фамилии (как в codes.json) =====
 const MANAGERS = ["Салахов", "Мазитов", "Калачев", "Евстафьев"];
 
+// Приветствия: имя и отчество по фамилии (20 сотрудников)
+const FULL_NAMES = {
+  "Евстафьев":      "Сергей Александрович",
+  "Сафин":          "Марат Фаритович",
+  "Хаметсафина":    "Айгуль Газинуровна",
+  "Мухамедзянова":  "Лейсан Камилевна",
+  "Хадеева":        "Гульнара Хазимулловна",
+  "Ахметзянова":    "Ольга Валентиновна",
+  "Зарипова":       "Фирдиса Магсумовна",
+  "Петров":         "Василий Николаевич",
+  "Миронов":        "Артем Александрович",
+  "Зименкова":      "Евгения Анатольевна",
+  "Абдуллин":       "Ильмир Рустемович",
+  "Степанов":       "Николай Викторович",
+  "Арифуллин":      "Илдар Минсагитович",
+  "Шустов":         "Андрей Вадимович",
+  "Мазитов":        "Руслан Маратович",
+  "Аскаров":        "Альберт Ильдарович",
+  "Калачев":        "Дмитрий Александрович",
+  "Салахов":        "Рустем Рамилевич",
+  "Косенков":       "Александр Анатольевич",
+  "Кедров":         "Илья Сергеевич"
+};
+
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
                       "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
 
@@ -42,6 +66,7 @@ const NORMS = {
 const C_TEAL = "#008C95", C_MINT = "#77E2C3", C_ORANGE = "#E64B38", C_DARK = "#00313C";
 
 let LOGIN_NAME = "";
+let LOGIN_DISPLAY = "";  // имя и отчество для приветствия
 let IS_MANAGER = false;
 
 let factChart = null, surnameChart = null, workoutSurnChart = null,
@@ -53,7 +78,7 @@ const SESSION_KEY = "lnk_session_v1";
 function loadSession() {
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY));
-    if (s && s.name) { LOGIN_NAME = s.name; IS_MANAGER = !!s.manager; return true; }
+    if (s && s.name) { LOGIN_NAME = s.name; LOGIN_DISPLAY = displayNameFor(LOGIN_NAME, LOGIN_NAME); IS_MANAGER = !!s.manager; return true; }
   } catch (e) {}
   return false;
 }
@@ -64,6 +89,12 @@ function clearSession() {
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
 }
 function norm(s) { return String(s || "").trim().toLowerCase(); }
+
+function displayNameFor(surname, fallback) {
+  const s = norm(surname);
+  for (const k in FULL_NAMES) { if (norm(k) === s) return FULL_NAMES[k]; }
+  return fallback || surname;
+}
 
 // ===== Вход =====
 async function loadCodes() {
@@ -91,8 +122,11 @@ async function tryLogin() {
       msg.textContent = "Неверный табельный номер или код";
       return;
     }
-    LOGIN_NAME = person.fio || tab;
-    IS_MANAGER = MANAGERS.some(m => norm(m) === norm(person.fio));
+    const fio = person.fio || tab;
+    LOGIN_NAME = String(fio).trim().split(/\s+/)[0] || tab;  // рабочая фамилия (для данных и роли)
+    LOGIN_DISPLAY = displayNameFor(LOGIN_NAME,
+      String(fio).indexOf(" ") > -1 ? String(fio).slice(String(fio).indexOf(" ") + 1) : fio);
+    IS_MANAGER = MANAGERS.some(m => norm(m) === norm(LOGIN_NAME));
     saveSession();
     showReport();
   } catch (e) {
@@ -102,7 +136,7 @@ async function tryLogin() {
 
 function logout() {
   clearSession();
-  LOGIN_NAME = ""; IS_MANAGER = false;
+  LOGIN_NAME = ""; LOGIN_DISPLAY = ""; IS_MANAGER = false;
   document.getElementById("report-screen").style.display = "none";
   document.getElementById("login-screen").style.display = "flex";
   document.getElementById("code").value = "";
@@ -111,7 +145,7 @@ function logout() {
 function showReport() {
   document.getElementById("login-screen").style.display = "none";
   document.getElementById("report-screen").style.display = "block";
-  document.getElementById("hello-name").textContent = LOGIN_NAME;
+  document.getElementById("hello-name").textContent = LOGIN_DISPLAY;
   document.getElementById("role-label").textContent = IS_MANAGER ? "полный доступ" : "ваши данные";
   // руководству — весь дашборд, остальным — только свой раздел
   document.getElementById("admin-only").style.display = IS_MANAGER ? "" : "none";
