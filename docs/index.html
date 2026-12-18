@@ -99,6 +99,13 @@
   .topbar-name { font-size: 18px; font-weight: 700; }
   .topbar-hello { font-size: 13px; opacity: .85; }
   #load-status { font-size: 12px; opacity: .7; }
+  .role-label {
+    font-size: 12px;
+    background: rgba(255,255,255,.15);
+    border-radius: 8px;
+    padding: 3px 10px;
+    display: inline-block;
+  }
 
   /* ---------- Фильтр ---------- */
   .filter-bar {
@@ -232,6 +239,7 @@
       </div>
     </div>
     <div style="text-align:right">
+      <span class="role-label" id="role-label"></span>
       <button class="btn logout" id="logout-btn">Выйти</button>
       <div id="load-status">Загружаю данные…</div>
     </div>
@@ -255,38 +263,53 @@
       <p class="hint">Часы, вписанные в столбец «Факт, часы», относятся ко всему выбранному периоду и хранятся на этом устройстве.</p>
     </section>
 
-    <section class="panel">
-      <h2>Проведено фактически по видам контроля</h2>
-      <div id="fact-box"><div class="loading">Загружаю данные…</div></div>
-      <div class="chart-wrap" style="height:320px"><canvas id="chart-fact"></canvas></div>
-    </section>
+    <!-- Раздел руководства: полный дашборд -->
+    <div id="admin-only">
 
-    <section class="panel">
-      <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
-      <div id="surnames-box"><div class="loading">Загружаю данные…</div></div>
-      <div class="chart-wrap" id="wrap-surnames" style="height:280px"><canvas id="chart-surnames"></canvas></div>
-    </section>
+      <section class="panel">
+        <h2>Проведено фактически по видам контроля</h2>
+        <div id="fact-box"><div class="loading">Загружаю данные…</div></div>
+        <div class="chart-wrap" style="height:320px"><canvas id="chart-fact"></canvas></div>
+      </section>
 
-    <section class="panel">
-      <h2>Выработка в часах</h2>
-      <p class="hint" id="workout-total"></p>
-      <div id="workout-table-box"></div>
-      <div class="chart-wrap" id="wrap-workout-surnames" style="height:280px"><canvas id="chart-workout-surnames"></canvas></div>
-      <div class="chart-wrap" style="height:300px"><canvas id="chart-workout-methods"></canvas></div>
-    </section>
+      <section class="panel">
+        <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
+        <div id="surnames-box"><div class="loading">Загружаю данные…</div></div>
+        <div class="chart-wrap" id="wrap-surnames" style="height:280px"><canvas id="chart-surnames"></canvas></div>
+      </section>
 
-    <section class="panel">
-      <h2>Выработка по сотрудникам</h2>
-      <p class="hint">Чел·часы считаются по нормам: количество × норма × коэффициент. Впишите отработанное время в столбец «Факт, часы» за выбранный период — процент посчитается сразу. Столбцы методов без данных за период скрываются. Часы хранятся на этом устройстве отдельно для каждого периода.</p>
-      <div class="lab-total" id="lab-total"></div>
-      <div id="summary-box"><div class="loading">Загружаю данные…</div></div>
-    </section>
+      <section class="panel">
+        <h2>Выработка в часах</h2>
+        <p class="hint" id="workout-total"></p>
+        <div id="workout-table-box"></div>
+        <div class="chart-wrap" id="wrap-workout-surnames" style="height:280px"><canvas id="chart-workout-surnames"></canvas></div>
+        <div class="chart-wrap" style="height:300px"><canvas id="chart-workout-methods"></canvas></div>
+      </section>
 
-    <section class="panel">
-      <h2>Топ по фактической выработке</h2>
-      <p class="hint">Если хоть у кого-то вписаны часы — график показывает процент выработки (у кого часы не вписаны — 0%). Иначе — чел·часы по нормам.</p>
-      <div class="chart-wrap" id="wrap-top" style="height:280px"><canvas id="chart-top"></canvas></div>
-    </section>
+      <section class="panel">
+        <h2>Выработка по сотрудникам</h2>
+        <p class="hint">Чел·часы считаются по нормам: количество × норма × коэффициент. Впишите отработанное время в столбец «Факт, часы» за выбранный период — процент посчитается сразу. Столбцы методов без данных за период скрываются. Часы хранятся на этом устройстве отдельно для каждого периода.</p>
+        <div class="lab-total" id="lab-total"></div>
+        <div id="summary-box"><div class="loading">Загружаю данные…</div></div>
+      </section>
+
+      <section class="panel">
+        <h2>Топ по фактической выработке</h2>
+        <p class="hint">Если хоть у кого-то вписаны часы — график показывает процент выработки (у кого часы не вписаны — 0%). Иначе — чел·часы по нормам.</p>
+        <div class="chart-wrap" id="wrap-top" style="height:280px"><canvas id="chart-top"></canvas></div>
+      </section>
+
+    </div>
+
+    <!-- Раздел обычного сотрудника: только свои данные -->
+    <div id="my-only" style="display:none">
+      <section class="panel">
+        <h2>Моя выработка</h2>
+        <p class="hint">Ваши методы контроля и выработка в чел·часах за выбранный период. Впишите отработанное время в поле под таблицей — процент посчитается сразу. Часы хранятся на этом устройстве отдельно для каждого периода.</p>
+        <div id="my-box"><div class="loading">Загружаю данные…</div></div>
+        <div class="chart-wrap" id="wrap-my" style="height:260px;display:none"><canvas id="chart-my"></canvas></div>
+      </section>
+    </div>
 
   </div>
   <div class="footer">СИБУР · внутренний инструмент контроля</div>
