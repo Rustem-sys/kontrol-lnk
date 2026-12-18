@@ -1,5 +1,13 @@
-// Дашборд: таблицы, графики, фильтр по датам и дням,
-// сводная таблица (методы × фамилии) с вводом фактических часов и процентом выработки
+// Дашборд ЛНК: таблицы, графики, фильтры, выработка в чел·час,
+// сводная таблица с вводом фактических часов и процентом выработки.
+
+// ===== Адреса данных: пробуются по очереди, пока один не ответит =====
+const DATA_URLS = [
+  "https://rustem-sys.github.io/kontrol-lnk/data.xlsx",
+  "https://rustem-sys.github.io/data.xlsx",
+  "https://raw.githubusercontent.com/rustem-sys/kontrol-lnk/main/data.xlsx"
+];
+let DATA_DOWNLOAD_URL = DATA_URLS[0];
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
                       "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
@@ -22,32 +30,229 @@ const NORMS = {
   "Заключений":  [0.33,  1.100]
 };
 
-// Адреса data.xlsx: приложение пробует их по очереди, пока не найдёт живой файл.
-// Если ваш файл лежит в другом месте — впишите его адрес первой строкой этого списка.
-const DATA_URLS = [
-  "https://rustem-sys.github.io/kontrol-lnk/data.xlsx",
-  "https://rustem-sys.github.io/data.xlsx",
-  "https://raw.githubusercontent.com/rustem-sys/kontrol-lnk/main/data.xlsx",
-  "data.xlsx"
-];
-let DATA_DOWNLOAD_URL = DATA_URLS[0];
+// Палитра СИБУР (из брендбука) для графиков
+const SIBUR_COLORS = ["#008C95", "#77E2C3", "#E64B38", "#008DFC", "#FCC217",
+                      "#00313C", "#FC786E", "#2E3187", "#00B4A0", "#5BC0DE"];
 
-// Записи фактически отработанного времени: хранятся только на устройстве,
-// кто внёс — у того и остались; у других ничего не меняется
-const REC_KEY = "lnk_time_records";
+let factChart = null, surnameChart = null, workoutSurnChart = null,
+    workoutMethChart = null, topChart = null;
 
-function getRecords() {
-  try { return JSON.parse(localStorage.getItem(REC_KEY) || "[]"); }
-  catch (e) { return []; }
+let allSurnames = [];  // фамилии из данных — для выпадающего списка в форме
+let lastPivot = null;  // последняя сводка «фамилия × метод» для пересчёта
+
+// ===== Часы: хранение на устройстве (localStorage) =====
+const TIME_KEY = "lnk_time_entries_v1";
+let timeEntries = [];  // { name, date: "YYYY-MM-DD", hours }
+
+function loadTime() {
+  try {
+    timeEntries = JSON.parse(localStorage.getItem(TIME_KEY)) || [];
+  } catch (e) {
+    timeEntries = [];
+  }
+  if (!Array.isArray(timeEntries)) timeEntries = [];
 }
-function setRecords(arr) { localStorage.setItem(REC_KEY, JSON.stringify(arr)); }
-function hoursFor(name, from, to) {
-  return getRecords()
-    .filter(r => r.name === name && (!from || r.date >= from) && (!to || r.date <= to))
-    .reduce((s, r) => s + (+r.hours || 0), 0);
+function saveTime() {
+  try {
+    localStorage.setItem(TIME_KEY, JSON.stringify(timeEntries));
+  } catch (e) { /* хранилище недоступно — работаем без сохранения */ }
 }
 
-let factChart = null, surnameChart = null, workoutSurnChart = null, workoutMethChart = null, summaryChart = null;
+// Сумма внесённых часов фамилии внутри выбранного периода
+function hoursInPeriod(name, from, to) {
+  return timeEntries
+    .filter(e => e.name === name)
+    .filter(e => (!from || e.date >= from) && (!to || e.date <= to))
+    .reduce((s, e) => s + (Number(e.hours) || 0), 0);
+}
+
+// Вписать часы в таблице: записи фамилии внутри периода заменяются одной
+// записью на дату «по». Если период — один день, это обычная правка за день.
+function setHoursForPeriod(name, from, to, value) {
+  const inPeriod = e => e.name === name &&
+    (!from || e.date >= from) && (!to || e.date <= to);
+  timeEntries = timeEntries.filter(e => !inPeriod(e));
+  const v = Number(String(value).replace(",", "."));
+  if (!isNaN(v) && v > 0) {
+    timeEntries.push({ name: name, date: to || iso(new Date()), hours: v });
+  }
+  saveTime();
+}
+
+// ===== Панель внесения времени (форма + плашки записей) =====
+function renderTimeBox() {
+  const box = document.getElementById("time-box");
+  if (!box) return;
+  const today = iso(new Date());
+  const from = document.getElementById("date-from").value;
+  const to = document.getElementById("date-to").value;
+
+  let html = '<div class="time-form">';
+  html += '<label>дата <input type="date" id="time-date" value="' + today + '"></label>';
+  html += '<label>сотрудник <select id="time-name">' +
+    (allSurnames.length
+      ? allSurnames.map(n => "<option>" + n + "</option>").join("")
+      : '<option value="">— данные ещё грузятся…</option>') +
+    '</select></label>';
+  html += '<label>часов <input type="number" id="time-hours" min="0" step="0.1" placeholder="8"></label>';
+  html += '<button class="btn primary" id="time-add">Добавить</button>';
+  html += '<button class="btn ghost" id="time-clear">Очистить всё</button>';
+  html += '</div>';
+
+  const sorted = timeEntries.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (sorted.length) {
+    html += '<div class="chips">' + sorted.map(e => {
+      const inP = (!from || e.date >= from) && (!to || e.date <= to);
+      return '<span class="chip' + (inP ? "" : " out") + '">' + e.date + " · " +
+        e.name + " · " + e.hours + ' ч<span class="x" title="Удалить">×</span></span>';
+    }).join("") + '</div>';
+  } else {
+    html += '<p class="footer-note">Записей пока нет — внесите первые часы в форме выше или прямо в таблице ниже.</p>';
+  }
+  html += '<p class="footer-note">Часы хранятся на этом устройстве (кеш браузера) — у каждого сотрудника свой набор, у других ничего не меняется. Повторная запись за тот же день заменяет прежнюю. Если вписать часы в таблице за период из нескольких дней, они сохранятся на дату «по».</p>';
+  box.innerHTML = html;
+
+  document.getElementById("time-add").addEventListener("click", addTimeFromForm);
+  document.getElementById("time-clear").addEventListener("click", () => {
+    timeEntries = [];
+    saveTime();
+    renderTimeBox();
+    rebuildSummary();
+  });
+  box.querySelectorAll(".chip .x").forEach(x => x.addEventListener("click", ev => {
+    const chip = ev.target.closest(".chip");
+    const idx = Array.prototype.indexOf.call(box.querySelectorAll(".chip"), chip);
+    const entry = timeEntries.slice().sort((a, b) => (a.date < b.date ? 1 : -1))[idx];
+    timeEntries = timeEntries.filter(e => e !== entry);
+    saveTime();
+    renderTimeBox();
+    rebuildSummary();
+  }));
+}
+
+function addTimeFromForm() {
+  const d = document.getElementById("time-date").value;
+  const n = document.getElementById("time-name").value;
+  const h = parseFloat(String(document.getElementById("time-hours").value).replace(",", "."));
+  if (!d || !n || isNaN(h) || h <= 0) return;
+  timeEntries = timeEntries.filter(e => !(e.name === n && e.date === d));
+  timeEntries.push({ name: n, date: d, hours: h });
+  saveTime();
+  document.getElementById("time-hours").value = "";
+  renderTimeBox();
+  rebuildSummary();
+}
+
+// ===== Сводная таблица: выработка по методам, факт-часы, процент =====
+function summaryWorkout(pivotRows, methodCols) {
+  return pivotRows.map(r => {
+    const per = {};
+    let total = 0;
+    methodCols.forEach(m => {
+      const spec = NORMS[m];
+      const v = r[m];
+      const w = (spec && typeof v === "number" && v > 0) ? v * spec[0] * spec[1] : 0;
+      per[m] = Math.round(w * 100) / 100;
+      total += w;
+    });
+    return { name: r["Фамилия"], per: per, total: Math.round(total * 100) / 100 };
+  }).sort((a, b) => (a.name < b.name ? -1 : 1));  // по алфавиту
+}
+
+function renderSummary(summ, methodCols) {
+  const box = document.getElementById("summary-box");
+  if (!box) return;
+  const from = document.getElementById("date-from").value;
+  const to = document.getElementById("date-to").value;
+
+  if (!summ.length) {
+    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    return;
+  }
+
+  let html = '<table class="report summary"><thead><tr><th class="name">Фамилия</th>';
+  methodCols.forEach(m => { html += "<th>" + m + "</th>"; });
+  html += "<th>ИТОГО, чел·час</th><th>Факт, часы</th><th>Выработка, %</th></tr></thead><tbody>";
+
+  let tNorm = 0, tFact = 0;
+  summ.forEach(r => {
+    const fact = hoursInPeriod(r.name, from, to);
+    const pct = fact > 0 ? (r.total / fact * 100) : null;
+    tNorm += r.total;
+    tFact += fact;
+    html += '<tr><td class="name">' + r.name + "</td>";
+    methodCols.forEach(m => { html += "<td>" + (r.per[m] > 0 ? fmt(r.per[m]) : "—") + "</td>"; });
+    html += "<td><b>" + fmt(r.total) + "</b></td>";
+    html += '<td><input type="number" min="0" step="0.1" class="fact-input" data-name="' + r.name +
+      '" value="' + (fact > 0 ? Math.round(fact * 100) / 100 : "") + '" placeholder="0"></td>';
+    html += "<td>" + (pct !== null ? fmt(pct) + "%" : "—") + "</td></tr>";
+  });
+
+  const tPct = tFact > 0 ? (tNorm / tFact * 100) : null;
+  html += '<tr class="total"><td class="name">ВСЕГО</td>';
+  methodCols.forEach(m => {
+    const s = summ.reduce((acc, r) => acc + (r.per[m] || 0), 0);
+    html += "<td>" + (s > 0 ? fmt(s) : "—") + "</td>";
+  });
+  html += "<td>" + fmt(tNorm) + "</td><td>" + (tFact > 0 ? fmt(tFact) : "—") + "</td><td>" +
+    (tPct !== null ? fmt(tPct) + "%" : "—") + "</td></tr>";
+  html += "</tbody></table>";
+  box.innerHTML = html;
+
+  box.querySelectorAll(".fact-input").forEach(inp => {
+    inp.addEventListener("change", () => {
+      setHoursForPeriod(inp.dataset.name, from, to, inp.value);
+      rebuildSummary();
+    });
+  });
+}
+
+// ===== Топ-график: все фамилии по итоговой выработке, лидер сверху =====
+function drawTopChart(summ) {
+  const ctx = document.getElementById("chart-top");
+  const wrap = document.getElementById("top-chart-wrap");
+  if (!ctx || !wrap) return;
+  if (topChart) topChart.destroy();
+  if (!summ.length) { wrap.style.display = "none"; return; }
+  wrap.style.display = "";
+
+  const sorted = summ.slice().sort((a, b) => a.total - b.total); // лидер окажется сверху
+  const maxV = sorted[sorted.length - 1].total;
+  wrap.style.height = Math.max(280, sorted.length * 36 + 60) + "px";
+  topChart = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: sorted.map(r => r.name),
+      datasets: [{
+        data: sorted.map(r => r.total),
+        backgroundColor: sorted.map(r => r.total === maxV ? "#00313C" : "#77E2C3"),
+        borderRadius: 4
+      }]
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { right: 44 } },
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } },
+        y: { grid: { display: false }, ticks: { color: "#00313C", autoSkip: false } }
+      }
+    },
+    plugins: [barValuePlugin(true)]
+  });
+}
+
+// Пересчитать сводную таблицу и топ-график без перезагрузки данных
+function rebuildSummary() {
+  if (!lastPivot) return;
+  const methodCols = lastPivot.cols.filter(c => c !== "ИТОГО");
+  const summ = summaryWorkout(lastPivot.rows, methodCols);
+  renderSummary(summ, methodCols);
+  drawTopChart(summ);
+  renderTimeBox();
+}
 
 // Плагин: подписывает значение у каждой полосы/столбца
 function barValuePlugin(horizontal) {
@@ -100,138 +305,67 @@ function iso(d) {
          "-" + String(d.getDate()).padStart(2, "0");
 }
 
-function fmt(v) {
-  if (typeof v !== "number") return v;
-  const r = Math.round(v * 100) / 100;
-  return r.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+// ---- Расчёт выработки в чел·час ----
+function workoutBySurname(pivotRows) {
+  const acc = {};
+  pivotRows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return;
+    if (!acc[name]) acc[name] = 0;
+    Object.keys(r).forEach(key => {
+      const spec = NORMS[key];
+      const v = r[key];
+      if (spec && typeof v === "number" && v > 0) {
+        acc[name] += v * spec[0] * spec[1];
+      }
+    });
+  });
+  return Object.keys(acc).map(name => [name, Math.round(acc[name] * 100) / 100]);
 }
 
-// ---- Работа с книгой xlsx ----
+function workoutByMethod(pivotRows) {
+  const acc = {};
+  pivotRows.forEach(r => {
+    Object.keys(r).forEach(key => {
+      const spec = NORMS[key];
+      const v = r[key];
+      if (spec && typeof v === "number" && v > 0) {
+        acc[key] = (acc[key] || 0) + v * spec[0] * spec[1];
+      }
+    });
+  });
+  return Object.keys(acc).map(m => [m, Math.round(acc[m] * 100) / 100])
+    .sort((a, b) => b[1] - a[1]);
+}
 
-async function fetchWorkbook() {
+// Пробует адреса по очереди, пока один не ответит
+async function loadWorkbookAny() {
   let lastErr = null;
   for (const url of DATA_URLS) {
     try {
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error("код " + res.status);
-      const buf = await res.arrayBuffer();
-      const wb = XLSX.read(buf, { type: "array", cellDates: true });
+      const wb = await fetchWorkbook(url);
       DATA_DOWNLOAD_URL = url;
       return wb;
-    } catch (e) { lastErr = e; }
+    } catch (e) {
+      lastErr = e;
+    }
   }
-  throw lastErr || new Error("не удалось скачать data.xlsx");
+  throw lastErr || new Error("Файл данных недоступен");
 }
-
-// Приводим значение ячейки к строке YYYY-MM-DD
-function normDate(v) {
-  if (v == null) return "";
-  if (Object.prototype.toString.call(v) === "[object Date]" && !isNaN(v)) return iso(v);
-  if (typeof v === "number") {
-    const d = new Date(Math.round((v - 25569) * 86400000));
-    return iso(d);
-  }
-  const s = String(v).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
-  if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
-  return s.slice(0, 10);
-}
-
-// Находим в строке первый столбец, имя которого содержит одно из ключевых слов
-function pickCol(row, keywords) {
-  const keys = Object.keys(row || {});
-  for (const k of keywords) {
-    const f = keys.find(x => x.toLowerCase().includes(k));
-    if (f) return f;
-  }
-  return null;
-}
-
-function filterByPeriod(rows, from, to) {
-  if (!rows.length) return [];
-  const dCol = pickCol(rows[0], ["дата"]);
-  if (!dCol) return rows;
-  return rows.filter(r => {
-    const d = normDate(r[dCol]);
-    if (!d) return false;
-    return (!from || d >= from) && (!to || d <= to);
-  });
-}
-
-// Итог «Проведено фактически» по видам контроля
-function factByMethod(rows) {
-  if (!rows.length) return [];
-  const mCol = pickCol(rows[0], ["метод контроля", "метод", "вид контроля", "вид"]);
-  const out = {};
-  if (mCol) {
-    rows.forEach(r => {
-      if (r[mCol] == null) return;
-      const s = String(r[mCol]).trim();
-      if (!s) return;
-      out[s] = (out[s] || 0) + 1;
-    });
-  }
-  const zCol = pickCol(rows[0], ["заключени"]);
-  if (zCol) {
-    let z = 0;
-    rows.forEach(r => { if (r[zCol] != null && String(r[zCol]).trim() !== "") z++; });
-    if (z) out["Заключений"] = (out["Заключений"] || 0) + z;
-  }
-  const res = [];
-  METHOD_ORDER.forEach(m => {
-    if (out[m] != null) { res.push([m, out[m]]); delete out[m]; }
-  });
-  Object.keys(out).forEach(m => { if (out[m]) res.push([m, out[m]]); });
-  return res;
-}
-
-// Сводка по фамилиям: строки — фамилии (по алфавиту), столбцы — методы контроля
-function pivotBySurname(rows, order) {
-  if (!rows.length) return { rows: [], cols: [] };
-  const sCol = pickCol(rows[0], ["фамилия", "фио", "сотрудник"]) || Object.keys(rows[0])[0];
-  const mCol = pickCol(rows[0], ["метод контроля", "метод", "вид контроля", "вид"]);
-  const colsSet = {};
-  const acc = {};
-  rows.forEach(r => {
-    const name = (sCol && r[sCol] != null) ? String(r[sCol]).trim() : "";
-    const m = (mCol && r[mCol] != null) ? String(r[mCol]).trim() : "";
-    if (!name || !m) return;
-    if (!acc[name]) acc[name] = {};
-    acc[name][m] = (acc[name][m] || 0) + 1;
-    colsSet[m] = true;
-  });
-  let cols = order.filter(m => colsSet[m]);
-  Object.keys(colsSet).forEach(m => { if (cols.indexOf(m) < 0) cols.push(m); });
-  const list = Object.keys(acc)
-    .sort((a, b) => a.localeCompare(b, "ru"))
-    .map(name => {
-      const row = { "Фамилия": name };
-      let itog = 0;
-      cols.forEach(m => {
-        const v = acc[name][m] || 0;
-        row[m] = v;
-        itog += v;
-      });
-      row["ИТОГО"] = itog;
-      return row;
-    });
-  return { rows: list, cols: cols };
-}
-
-// ---- Загрузка отчёта ----
 
 async function loadReport() {
   const factBox = document.getElementById("fact-table-box");
   const surnBox = document.getElementById("surname-table-box");
+  const sumBox = document.getElementById("summary-box");
   factBox.innerHTML = '<div class="loading">Загружаю данные…</div>';
   surnBox.innerHTML = "";
+  if (sumBox) sumBox.innerHTML = '<div class="loading">Загружаю данные…</div>';
 
   const from = document.getElementById("date-from").value;
   const to = document.getElementById("date-to").value;
 
   try {
-    const wb = await fetchWorkbook();
+    const wb = await loadWorkbookAny();
     const factRows = filterByPeriod(wb["Факт детально"] || [], from, to);
     const detailRows = filterByPeriod(wb["Детально"] || [], from, to);
 
@@ -241,41 +375,50 @@ async function loadReport() {
       factBox.innerHTML = '<div class="empty">За выбранный период данных нет. Нажмите «Обновить» позже — возможно, воркфлоу ещё не отработал.</div>';
     } else {
       factBox.innerHTML = tableHTML(["Вид контроля", "Проведено"],
-        fact.map(x => [x[0], fmt(x[1])]), ["method", "num"]);
+        fact.map(([m, v]) => [m, fmt(v)]), ["method", "num"]);
     }
 
     // --- Таблица «По фамилиям» ---
-    const piv = pivotBySurname(detailRows, METHOD_ORDER);
-    if (piv.rows.length === 0) {
+    const pivot = pivotBySurname(detailRows, METHOD_ORDER);
+    lastPivot = pivot;
+    allSurnames = pivot.rows.map(r => r["Фамилия"]);
+    if (pivot.rows.length === 0) {
       surnBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
     } else {
-      const header = ["Фамилия"].concat(piv.cols, ["ИТОГО"]);
-      const body = piv.rows.map(r => header.map(h => {
+      const header = ["Фамилия"].concat(pivot.cols);
+      const body = pivot.rows.map(r => header.map(h => {
         const v = r[h];
         return (typeof v === "number" && h !== "Фамилия") ? fmt(v) : v;
       }));
-      surnBox.innerHTML = tableHTML(header, body, ["name"].concat(piv.cols.map(() => "num"), ["total"]));
+      surnBox.innerHTML = tableHTML(header, body, ["name"].concat(pivot.cols.map(() => "num")));
     }
 
-    drawCharts(fact, piv.rows, piv.cols, detailRows);
-    drawSummary(piv.rows, piv.cols, from, to);
+    drawCharts(fact, pivot.rows, pivot.cols, detailRows);
+    rebuildSummary();
   } catch (e) {
     factBox.innerHTML = "";
     surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
       '<br>Если вы только что заливали файлы — подождите пару минут, GitHub обновляет кеш.</div>';
+    if (sumBox) sumBox.innerHTML = "";
+    allSurnames = [];
+    renderTimeBox();
   }
 }
 
 function tableHTML(header, body, classes) {
-  let html = '<div class="table-scroll"><table class="report"><thead><tr>';
-  header.forEach((h, i) => { html += '<th class="' + (classes[i] || "") + '">' + h + "</th>"; });
+  let html = '<table class="report"><thead><tr>';
+  header.forEach((h, i) => {
+    html += '<th class="' + (classes[i] || "") + '">' + h + "</th>";
+  });
   html += "</tr></thead><tbody>";
   body.forEach(row => {
     html += "<tr>";
-    row.forEach((cell, i) => { html += '<td class="' + (classes[i] || "") + '">' + cell + "</td>"; });
+    row.forEach((cell, i) => {
+      html += '<td class="' + (classes[i] || "") + '">' + cell + "</td>";
+    });
     html += "</tr>";
   });
-  html += "</tbody></table></div>";
+  html += "</tbody></table>";
   return html;
 }
 
@@ -288,7 +431,11 @@ function drawCharts(fact, rows, cols, detailRows) {
       type: "bar",
       data: {
         labels: fact.map(x => x[0]),
-        datasets: [{ data: fact.map(x => x[1]), backgroundColor: "#008C95", borderRadius: 4 }]
+        datasets: [{
+          data: fact.map(x => x[1]),
+          backgroundColor: "#008C95",
+          borderRadius: 4
+        }]
       },
       options: {
         indexAxis: "y",
@@ -334,8 +481,10 @@ function drawCharts(fact, rows, cols, detailRows) {
         maintainAspectRatio: false,
         plugins: { legend: { labels: { color: "#00313C" } } },
         scales: {
-          x: { stacked: false, grid: { display: false },
-               ticks: { color: "#00313C", autoSkip: false, maxRotation: 60, minRotation: 0 } },
+          x: {
+            stacked: false, grid: { display: false },
+            ticks: { color: "#00313C", autoSkip: false, maxRotation: 60, minRotation: 0 }
+          },
           y: { stacked: false, grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } }
         }
       }
@@ -428,143 +577,6 @@ function drawWorkout(pivotRows) {
   surnBox.innerHTML = tableHTML(["Фамилия", "Выработка, чел·час"], body, ["name", "num"]);
 }
 
-// ---- Выработка в чел·час ----
-function workoutBySurname(pivotRows) {
-  const acc = {};
-  pivotRows.forEach(r => {
-    const name = r["Фамилия"];
-    if (!name) return;
-    if (!acc[name]) acc[name] = 0;
-    Object.keys(r).forEach(key => {
-      const spec = NORMS[key];
-      const v = r[key];
-      if (spec && typeof v === "number" && v > 0) acc[name] += v * spec[0] * spec[1];
-    });
-  });
-  return Object.keys(acc).map(name => [name, Math.round(acc[name] * 100) / 100]);
-}
-
-function workoutByMethod(pivotRows) {
-  const acc = {};
-  pivotRows.forEach(r => {
-    Object.keys(r).forEach(key => {
-      const spec = NORMS[key];
-      const v = r[key];
-      if (spec && typeof v === "number" && v > 0) acc[key] = (acc[key] || 0) + v * spec[0] * spec[1];
-    });
-  });
-  return Object.keys(acc).map(m => [m, Math.round(acc[m] * 100) / 100])
-    .sort((a, b) => b[1] - a[1]);
-}
-
-// ---- Сводная таблица: методы × фамилии + часы + процент + топ-график ----
-function drawSummary(pivotRows, cols, from, to) {
-  const box = document.getElementById("summary-table-box");
-  const wrap = document.getElementById("wrap-summary");
-  const ctx = document.getElementById("chart-summary");
-  const today = iso(new Date());
-
-  if (summaryChart) { summaryChart.destroy(); summaryChart = null; }
-
-  if (!pivotRows.length) {
-    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
-    wrap.style.height = "260px";
-    return;
-  }
-
-  const methodCols = cols.filter(c => c !== "ИТОГО");
-
-  const calc = pivotRows.map(r => {
-    const name = r["Фамилия"];
-    const per = {};
-    let total = 0;
-    methodCols.forEach(c => {
-      const spec = NORMS[c];
-      const v = r[c];
-      const h = (spec && typeof v === "number" && v > 0) ? v * spec[0] * spec[1] : 0;
-      if (h > 0) per[c] = h;
-      total += h;
-    });
-    total = Math.round(total * 100) / 100;
-    return { name: name, per: per, total: total, hours: hoursFor(name, from, to) };
-  });
-
-  // Таблица: фамилия | методы (чел·час) | ИТОГО | факт часы (ввод) | процент
-  let html = '<div class="table-scroll"><table class="report summary"><thead><tr><th>Фамилия</th>';
-  methodCols.forEach(c => { html += '<th class="num">' + c + '</th>'; });
-  html += '<th class="num total">ИТОГО</th><th class="num hours-col">Факт, часы</th>' +
-          '<th class="num total">Выработка, %</th></tr></thead><tbody>';
-  calc.forEach(r => {
-    html += '<tr><td class="name">' + r.name + '</td>';
-    methodCols.forEach(c => {
-      const h = r.per[c];
-      html += '<td class="num">' + (h ? fmt(h) : "") + '</td>';
-    });
-    html += '<td class="num total"><b>' + fmt(r.total) + '</b></td>';
-    html += '<td class="num hours-col"><input type="number" step="0.25" min="0" class="hours-input" ' +
-            'data-name="' + r.name + '" value="' + (r.hours > 0 ? r.hours : "") + '" placeholder="0"></td>';
-    html += '<td class="num total pct-cell">' +
-            (r.hours > 0 ? fmt(r.total / r.hours * 100) + "%" : "—") + '</td></tr>';
-  });
-  const grandTotal = calc.reduce((s, r) => s + r.total, 0);
-  const grandHours = calc.reduce((s, r) => s + r.hours, 0);
-  html += '<tr class="grand"><td class="name">ВСЕГО</td>';
-  methodCols.forEach(c => {
-    const s = calc.reduce((x, r) => x + (r.per[c] || 0), 0);
-    html += '<td class="num">' + (s ? fmt(s) : "") + '</td>';
-  });
-  html += '<td class="num total"><b>' + fmt(grandTotal) + '</b></td>' +
-          '<td class="num hours-col"><b>' + (grandHours ? fmt(grandHours) : "—") + '</b></td>' +
-          '<td class="num total"><b>' + (grandHours ? fmt(grandTotal / grandHours * 100) + "%" : "—") + '</b></td></tr>';
-  html += '</tbody></table></div>';
-  box.innerHTML = html;
-
-  // Ввод часов прямо в таблице: запись сохраняется на устройстве, пересчёт сразу
-  box.querySelectorAll(".hours-input").forEach(inp => {
-    inp.addEventListener("change", function () {
-      const name = inp.getAttribute("data-name");
-      let v = parseFloat(String(inp.value).replace(",", "."));
-      if (isNaN(v) || v < 0) v = 0;
-      let recs = getRecords();
-      recs = recs.filter(r => !(r.name === name && r.date >= from && r.date <= to));
-      if (v > 0) {
-        const day = (today >= from && today <= to) ? today : to;
-        recs.push({ name: name, date: day, hours: v });
-      }
-      setRecords(recs);
-      drawSummary(pivotRows, cols, from, to);
-    });
-  });
-
-  // Топ-график: все фамилии, фактическая выработка (чел·час), лидер сверху
-  const sortedAsc = calc.slice().sort((a, b) => a.total - b.total);
-  const maxVal = sortedAsc.length ? sortedAsc[sortedAsc.length - 1].total : 0;
-  wrap.style.height = Math.max(280, sortedAsc.length * 36 + 60) + "px";
-  summaryChart = new Chart(ctx, {
-    type: "bar",
-    data: {
-      labels: sortedAsc.map(x => x.name),
-      datasets: [{
-        data: sortedAsc.map(x => x.total),
-        backgroundColor: sortedAsc.map(x => x.total === maxVal ? "#00313C" : "#77E2C3"),
-        borderRadius: 4
-      }]
-    },
-    options: {
-      indexAxis: "y",
-      responsive: true,
-      maintainAspectRatio: false,
-      layout: { padding: { right: 44 } },
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { grid: { color: "#E6EEEF" }, ticks: { color: "#00313C" } },
-        y: { grid: { display: false }, ticks: { color: "#00313C", autoSkip: false } }
-      }
-    },
-    plugins: [barValuePlugin(true)]
-  });
-}
-
 // ---- Кнопки фильтра ----
 function setRange(from, to) {
   document.getElementById("date-from").value = from;
@@ -587,10 +599,5 @@ document.getElementById("download-btn").addEventListener("click", () => {
   window.open(DATA_DOWNLOAD_URL, "_blank");
 });
 
-// Стартовые даты: текущий месяц
-(function init() {
-  const r = monthRange();
-  document.getElementById("date-from").value = r.from;
-  document.getElementById("date-to").value = r.to;
-  loadReport();
-})();
+loadTime();
+renderTimeBox();
