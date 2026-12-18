@@ -7,95 +7,203 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
-  :root{
-    --sibur-dna:#008C95; --dark-teal:#00313C; --mint:#77E2C3; --orange:#E64B38;
-    --bg:#F4F8F8; --card:#FFFFFF; --line:#DCE7E9; --text:#1E2A2E; --muted:#6B7C82;
+  /* ===== Фирменная палитра СИБУР (брендбук) ===== */
+  :root {
+    --sibur-dna:    #008C95;   /* основной бирюзовый */
+    --dark-teal:    #00313C;   /* тёмный петроль */
+    --mint:         #77E2C3;   /* мятный */
+    --bright-orange:#E64B38;   /* акцентный оранжевый */
+    --white:        #FFFFFF;
+    --bg:           #F4F8F8;
+    --text:         #1E2A2E;
+    --muted:        #6B7C82;
+    --border:       #DCE7E9;
   }
-  *{box-sizing:border-box}
-  body{margin:0; font-family:'Segoe UI',Arial,sans-serif; background:var(--bg); color:var(--text); font-size:15px;}
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "PT Sans", "Segoe UI", Arial, sans-serif; background: var(--bg); color: var(--text); }
 
   /* ---------- Экран входа ---------- */
-  #login-screen{min-height:100vh; display:flex; align-items:center; justify-content:center;
-    background:linear-gradient(135deg,var(--dark-teal) 0%,var(--sibur-dna) 100%); padding:16px;}
-  .login-card{background:var(--card); border-radius:16px; padding:32px 28px; width:100%; max-width:380px;
-    box-shadow:0 12px 40px rgba(0,49,60,.35);}
-  .brand-strip{height:6px; margin:-32px -28px 24px;
-    background:linear-gradient(90deg,var(--mint),var(--sibur-dna) 40%,var(--orange));}
-  .login-card h1{font-size:22px; color:var(--dark-teal); margin:0 0 6px;}
-  .login-sub{color:var(--muted); font-size:14px; margin-bottom:20px;}
-  .login-card input{width:100%; padding:12px 14px; margin-bottom:12px; border:1.5px solid var(--line);
-    border-radius:10px; font-size:16px; outline:none; transition:border-color .15s;}
-  .login-card input:focus{border-color:var(--sibur-dna);}
-  #login-msg{color:var(--orange); font-size:14px; min-height:18px; margin-top:10px;}
+  #login-screen {
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, var(--dark-teal) 0%, var(--sibur-dna) 100%);
+    padding: 16px;
+  }
+  .login-card {
+    background: var(--white);
+    border-radius: 16px;
+    padding: 32px 28px;
+    width: 100%; max-width: 380px;
+    box-shadow: 0 12px 40px rgba(0,49,60,.35);
+    overflow: hidden;
+  }
+  .brand-strip {
+    height: 6px;
+    margin: -32px -28px 24px;
+    background: linear-gradient(90deg, var(--mint), var(--sibur-dna) 40%, var(--bright-orange));
+  }
+  .login-card h1 { font-size: 22px; color: var(--dark-teal); margin-bottom: 6px; }
+  .login-sub { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+  .login-card input {
+    width: 100%;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    font-size: 16px;
+    outline: none;
+    transition: border-color .15s;
+  }
+  .login-card input:focus { border-color: var(--sibur-dna); }
+  .login-card .btn { width: 100%; margin-top: 6px; }
+  #login-msg { color: var(--bright-orange); font-size: 14px; min-height: 18px; margin-top: 10px; }
 
   /* ---------- Кнопки ---------- */
-  .btn{border:none; border-radius:10px; padding:12px 20px; font-size:15px; font-weight:600; cursor:pointer; transition:filter .15s;}
-  .btn:hover{filter:brightness(1.08);}
-  .btn-primary{background:var(--sibur-dna); color:#fff;}
-  .btn.small{padding:6px 12px; font-size:13px; border-radius:8px;}
-  .btn.teal{background:var(--sibur-dna); color:#fff;}
-  .btn.ghost{background:#fff; color:var(--sibur-dna); border:1.5px solid var(--sibur-dna);}
-  .btn.exit{background:transparent; color:#fff; border:1.5px solid rgba(255,255,255,.45); padding:6px 14px; font-size:13px;}
-
-  /* ---------- Шапка ---------- */
-  header{background:var(--dark-teal); color:#fff; padding:14px 16px; display:flex;
-    align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;}
-  .topbar-title{display:flex; align-items:center; gap:12px;}
-  .brand-mark{display:flex; gap:5px;}
-  .brand-mark span{width:22px; height:8px; border-radius:4px;}
-  .brand-mark span:nth-child(1){background:var(--mint);}
-  .brand-mark span:nth-child(2){background:var(--sibur-dna);}
-  .brand-mark span:nth-child(3){background:var(--orange);}
-  .topbar-name{font-size:18px; font-weight:700;}
-  .topbar-hello{font-size:13px; opacity:.85;}
-
-  /* ---------- Фильтр ---------- */
-  .filters{display:flex; flex-wrap:wrap; gap:8px; align-items:center;}
-  .filters label{font-size:13px; color:var(--muted);}
-  .filters input[type=date]{border:1px solid var(--line); border-radius:8px; padding:7px 8px; font-size:14px; background:#fff;}
-  .hint{font-size:12px; color:var(--muted); margin:6px 0 0; padding-left:14px;}
-
-  main{max-width:1100px; margin:0 auto; padding:12px 12px 40px;}
-  section{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-top:14px; overflow:hidden;}
-  h2{margin:0 0 4px; font-size:16px; color:var(--dark-teal); border-left:4px solid var(--mint); padding-left:10px;}
-  .loading,.empty{color:var(--muted); font-size:14px; padding:10px 2px;}
-  .err{color:var(--orange); font-size:13px; padding:10px 2px; background:#FDF1EF; border-radius:8px;}
-
-  .tblwrap{overflow-x:auto; -webkit-overflow-scrolling:touch; margin-top:10px;}
-  table{border-collapse:collapse; width:100%; font-size:13.5px;}
-  th,td{border-bottom:1px solid var(--line); padding:8px 10px; text-align:center; white-space:nowrap;}
-  th{background:#F0F6F5; color:var(--dark-teal); font-weight:600; position:sticky; top:0;}
-  td.left,th.left{text-align:left; position:sticky; left:0; background:#fff; z-index:1; font-weight:600;}
-  th.left{background:#F0F6F5;}
-  tr.total td{font-weight:700; background:#F7FBFA;}
-  .num{font-variant-numeric:tabular-nums;}
-  .pct-good{color:#0E7A62; font-weight:700;}
-  .pct-warn{color:#C77800; font-weight:700;}
-  .pct-bad{color:var(--orange); font-weight:700;}
-  input.hrs{width:74px; border:1px solid var(--line); border-radius:7px; padding:6px 4px; font-size:14px; text-align:center;}
-  input.hrs:focus{border-color:var(--sibur-dna); outline:none;}
-  .chartbox{position:relative; height:340px; margin-top:14px;}
-  .chartbox.tall{height:420px;}
-  footer{color:var(--muted); font-size:11px; text-align:center; padding:20px 0 10px;}
-
-  /* ---------- Сводная таблица: компактно, без прокрутки ---------- */
-  table.summary{font-size:10.5px; width:100%;}
-  table.summary th,table.summary td{padding:3px 4px;}
-  table.summary th.vt{height:88px; max-width:20px; padding:2px 1px; vertical-align:bottom;}
-  table.summary th.vt span{writing-mode:vertical-rl; transform:rotate(180deg); display:inline-block; white-space:nowrap;}
-  table.summary td.left{font-size:11.5px; padding:3px 5px;}
-  table.summary .num{font-size:10.5px;}
-  @media (max-width:600px){
-    table.summary{font-size:10px;}
-    table.summary th.vt{height:80px;}
-    table.summary td.left{font-size:10.5px;}
+  .btn {
+    border: none; border-radius: 10px;
+    padding: 11px 18px;
+    font-size: 15px; font-weight: 600;
+    cursor: pointer;
+    background: var(--sibur-dna); color: var(--white);
+    text-decoration: none;
+    display: inline-block;
+    transition: filter .15s;
+  }
+  .btn:hover { filter: brightness(1.08); }
+  .btn.ghost {
+    background: var(--white); color: var(--sibur-dna);
+    border: 1.5px solid var(--sibur-dna);
+  }
+  .btn.small { padding: 7px 12px; font-size: 13px; }
+  .btn.logout {
+    background: transparent; color: var(--white);
+    border: 1.5px solid rgba(255,255,255,.5);
+    padding: 7px 14px; font-size: 13px;
   }
 
-  /* ---------- Итог по лаборатории ---------- */
-  .lab-total{background:#EAF7F6; border-left:4px solid var(--sibur-dna); border-radius:8px;
-    padding:10px 12px; font-size:13.5px; margin:8px 0 10px;}
-  .lab-total b{font-size:16px; color:var(--dark-teal);}
-  .lab-total .lab-pct{font-size:16px; font-weight:700; color:var(--dark-teal);}
+  /* ---------- Шапка ---------- */
+  #report-screen { display: none; }
+  .topbar {
+    background: var(--dark-teal);
+    color: var(--white);
+    padding: 13px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap;
+  }
+  .topbar-title { display: flex; align-items: center; gap: 12px; }
+  .brand-mark { display: flex; gap: 5px; }
+  .brand-mark span { width: 22px; height: 8px; border-radius: 4px; }
+  .brand-mark span:nth-child(1) { background: var(--mint); }
+  .brand-mark span:nth-child(2) { background: var(--sibur-dna); }
+  .brand-mark span:nth-child(3) { background: var(--bright-orange); }
+  .topbar-name { font-size: 18px; font-weight: 700; }
+  .topbar-hello { font-size: 13px; opacity: .85; }
+  #load-status { font-size: 12px; opacity: .7; }
+
+  /* ---------- Фильтр ---------- */
+  .filter-bar {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    background: var(--white);
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .filter-bar label { font-size: 14px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .filter-bar input[type=date] {
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 14px;
+  }
+  .hint { font-size: 12px; color: var(--muted); margin: 8px 2px 0; }
+
+  /* ---------- Контент ---------- */
+  .content { max-width: 1100px; margin: 20px auto; padding: 0 14px; }
+  .panel {
+    background: var(--white);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 10px rgba(0,49,60,.06);
+  }
+  .panel h2 {
+    font-size: 17px;
+    color: var(--dark-teal);
+    margin-bottom: 14px;
+    padding-left: 12px;
+    border-left: 4px solid var(--mint);
+  }
+  .chart-wrap { position: relative; max-width: 640px; margin: 14px auto 4px; }
+  .loading, .empty, .error { padding: 14px; border-radius: 10px; font-size: 14px; }
+  .empty { color: var(--muted); background: var(--bg); }
+  .error { color: var(--bright-orange); background: #FDF1EF; }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; padding: 12px 16px 28px; }
+
+  /* ---------- Плашка лаборатории ---------- */
+  .lab-total {
+    background: linear-gradient(90deg, #E6F4F4, #F4FAFA);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--sibur-dna);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 14px;
+    margin-bottom: 14px;
+  }
+
+  /* ---------- Таблицы ---------- */
+  .tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.report { border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+  table.report th {
+    background: var(--dark-teal);
+    color: var(--white);
+    text-align: center;
+    padding: 8px 9px;
+    font-weight: 600;
+  }
+  table.report td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: center; }
+  table.report tr:nth-child(even) td { background: #F7FBFB; }
+  td.num, th.num { text-align: right; }
+  td.left, th.left {
+    text-align: left; position: sticky; left: 0; z-index: 1;
+    background: var(--white); font-weight: 600; color: var(--dark-teal);
+  }
+  th.left { background: var(--dark-teal); color: var(--white); }
+  tr.total td { font-weight: 700; background: #EFF7F7; }
+  tr.total td.left { background: #EFF7F7; }
+  td.method { font-weight: 600; }
+
+  /* Вертикальные заголовки методов — компактно */
+  th.vert { height: 112px; vertical-align: bottom; padding: 4px 3px; }
+  th.vert span {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    display: inline-block;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+
+  /* Проценты */
+  .pct-good { color: #0E7A62; font-weight: 700; }
+  .pct-warn { color: #C77800; font-weight: 700; }
+  .pct-bad  { color: var(--bright-orange); font-weight: 700; }
+
+  /* Поля ввода часов в таблице */
+  input.hrs {
+    width: 84px;
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 6px;
+    font-size: 14px;
+    text-align: center;
+    font-family: inherit;
+  }
+  input.hrs:focus { border-color: var(--sibur-dna); outline: none; }
+
+  @media (max-width: 600px) {
+    .panel { padding: 14px; }
+    table.report { font-size: 12.5px; }
+    table.report td, table.report th { padding: 6px 7px; }
+    th.vert { height: 100px; }
+  }
 </style>
 </head>
 <body>
@@ -105,76 +213,85 @@
   <div class="login-card">
     <div class="brand-strip"></div>
     <h1>Контроль ЛНК</h1>
-    <div class="login-sub">Дашборд выработки лаборатории</div>
-    <input id="tab-number" type="text" inputmode="numeric" placeholder="Табельный номер" autocomplete="off">
-    <input id="code" type="password" inputmode="numeric" placeholder="Персональный код" autocomplete="off">
-    <button class="btn btn-primary" id="login-btn" style="width:100%">Войти</button>
+    <p class="login-sub">Вход по табельному номеру и персональному коду</p>
+    <input type="text" id="tab-number" inputmode="numeric" placeholder="Табельный номер" autocomplete="off">
+    <input type="password" id="code" inputmode="numeric" placeholder="Код" autocomplete="off">
+    <button class="btn" id="login-btn">Войти</button>
     <div id="login-msg"></div>
   </div>
 </div>
 
 <!-- Дашборд -->
-<div id="report-screen" style="display:none">
-<header>
-  <div class="topbar-title">
-    <div class="brand-mark"><span></span><span></span><span></span></div>
-    <div>
-      <div class="topbar-name">Контроль ЛНК — дашборд выработки</div>
-      <div class="topbar-hello" id="hello-name"></div>
+<div id="report-screen">
+  <div class="topbar">
+    <div class="topbar-title">
+      <div class="brand-mark"><span></span><span></span><span></span></div>
+      <div>
+        <div class="topbar-name">Контроль ЛНК — дашборд выработки</div>
+        <div class="topbar-hello">Здравствуйте, <span id="hello-name"></span></div>
+      </div>
+    </div>
+    <div style="text-align:right">
+      <button class="btn logout" id="logout-btn">Выйти</button>
+      <div id="load-status">Загружаю данные…</div>
     </div>
   </div>
-  <button class="btn exit" id="btn-logout">Выйти</button>
-</header>
-<main>
 
-  <section>
-    <div class="filters">
-      <label>с</label><input type="date" id="date-from">
-      <label>по</label><input type="date" id="date-to">
-      <button class="btn small ghost" data-quick="today">Сегодня</button>
-      <button class="btn small ghost" data-quick="yesterday">Вчера</button>
-      <button class="btn small ghost" data-quick="week">Неделя</button>
-      <button class="btn small ghost" data-quick="month">Месяц</button>
-      <button class="btn small teal" id="btn-refresh">Обновить</button>
-      <a class="btn small ghost" id="btn-download" href="#" download="data.xlsx">Скачать базу (xlsx)</a>
-    </div>
-    <p class="hint">Часы в столбце «Факт, ч» относятся ко всему выбранному периоду. Процент = чел·часы ÷ факт × 100.</p>
-  </section>
+  <div class="content">
 
-  <section>
-    <h2>Проведено фактически по видам контроля</h2>
-    <div id="fact-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chartbox" id="wrap-fact"><canvas id="chart-fact"></canvas></div>
-  </section>
+    <section class="panel">
+      <div class="filter-bar">
+        <label>с</label><input type="date" id="date-from">
+        <label>по</label><input type="date" id="date-to">
+        <button class="btn small ghost" data-quick="today">Сегодня</button>
+        <button class="btn small ghost" data-quick="yesterday">Вчера</button>
+        <button class="btn small ghost" data-quick="week">Неделя</button>
+        <button class="btn small ghost" data-quick="month">Месяц</button>
+        <button class="btn small" id="btn-period">Обновить период</button>
+        <input type="date" id="date-day" title="Отдельный день">
+        <button class="btn small" id="btn-refresh">Обновить</button>
+        <a class="btn small ghost" id="btn-download" href="#" download="data.xlsx">Скачать базу (xlsx)</a>
+      </div>
+      <p class="hint">Часы, вписанные в столбец «Факт, часы», относятся ко всему выбранному периоду и хранятся на этом устройстве.</p>
+    </section>
 
-  <section>
-    <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
-    <div id="surnames-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chartbox" id="surn-chart-wrap"><canvas id="chart-surnames"></canvas></div>
-  </section>
+    <section class="panel">
+      <h2>Проведено фактически по видам контроля</h2>
+      <div id="fact-box"><div class="loading">Загружаю данные…</div></div>
+      <div class="chart-wrap" style="height:320px"><canvas id="chart-fact"></canvas></div>
+    </section>
 
-  <section>
-    <h2>Выработка в часах</h2>
-    <div id="hours-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chartbox tall" id="wrap-workout-surnames"><canvas id="chart-workout-surnames"></canvas></div>
-    <div class="chartbox" id="wrap-workout-methods"><canvas id="chart-workout-methods"></canvas></div>
-  </section>
+    <section class="panel">
+      <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
+      <div id="surnames-box"><div class="loading">Загружаю данные…</div></div>
+      <div class="chart-wrap" id="wrap-surnames" style="height:280px"><canvas id="chart-surnames"></canvas></div>
+    </section>
 
-  <section>
-    <h2>Выработка по сотрудникам</h2>
-    <div id="summary-box"><div class="loading">Загружаю данные…</div></div>
-  </section>
+    <section class="panel">
+      <h2>Выработка в часах</h2>
+      <p class="hint" id="workout-total"></p>
+      <div id="workout-table-box"></div>
+      <div class="chart-wrap" id="wrap-workout-surnames" style="height:280px"><canvas id="chart-workout-surnames"></canvas></div>
+      <div class="chart-wrap" style="height:300px"><canvas id="chart-workout-methods"></canvas></div>
+    </section>
 
-  <section>
-    <h2>Топ по выработке</h2>
-    <p class="hint" id="top-note"></p>
-    <div id="top-box"></div>
-    <div class="chartbox tall" id="top-chart-wrap"><canvas id="chart-top"></canvas></div>
-  </section>
+    <section class="panel">
+      <h2>Выработка по сотрудникам</h2>
+      <p class="hint">Чел·часы считаются по нормам: количество × норма × коэффициент. Впишите отработанное время в столбец «Факт, часы» за выбранный период — процент посчитается сразу. Столбцы методов без данных за период скрываются. Часы хранятся на этом устройстве отдельно для каждого периода.</p>
+      <div class="lab-total" id="lab-total"></div>
+      <div id="summary-box"><div class="loading">Загружаю данные…</div></div>
+    </section>
 
-</main>
-<footer>СИБУР · внутренний инструмент контроля</footer>
+    <section class="panel">
+      <h2>Топ по фактической выработке</h2>
+      <p class="hint">Если хоть у кого-то вписаны часы — график показывает процент выработки (у кого часы не вписаны — 0%). Иначе — чел·часы по нормам.</p>
+      <div class="chart-wrap" id="wrap-top" style="height:280px"><canvas id="chart-top"></canvas></div>
+    </section>
+
+  </div>
+  <div class="footer">СИБУР · внутренний инструмент контроля</div>
 </div>
+
 <script src="main.js"></script>
 </body>
 </html>
