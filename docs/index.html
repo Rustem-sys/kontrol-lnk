@@ -41,7 +41,6 @@
     <label>По <input type="date" id="date-to"></label>
     <label>День <input type="date" id="date-day"></label>
     <button id="period-btn" class="btn btn-primary">Показать период</button>
-    <button id="day-btn" class="btn btn-ghost">Показать день</button>
     <button id="today-btn" class="btn btn-ghost">Сегодня</button>
     <button id="yesterday-btn" class="btn btn-ghost">Вчера</button>
     <button id="week-btn" class="btn btn-ghost">Неделя</button>
@@ -57,14 +56,15 @@
 
     <section class="panel">
       <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
-      <div class="chart-wrap"><canvas id="chart-surnames"></canvas></div>
+      <div class="chart-wrap" id="surn-chart-wrap"><canvas id="chart-surnames"></canvas></div>
       <div id="surname-table-box"></div>
     </section>
 
     <section class="panel">
       <h2>Выработка в часах (норма × коэффициент)</h2>
-      <div id="workout-total" class="total-line"></div>
-      <div class="chart-wrap"><canvas id="chart-workout-surnames"></canvas></div>
+      <div id="workout-total" class="workout-total"></div>
+      <div class="chart-wrap" id="wrap-workout-surnames"><canvas id="chart-workout-surnames"></canvas></div>
+      <h3>Выработка по методам (суммарно по всем сотрудникам)</h3>
       <div class="chart-wrap"><canvas id="chart-workout-methods"></canvas></div>
       <div id="workout-table-box"></div>
     </section>
