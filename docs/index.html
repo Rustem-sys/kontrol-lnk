@@ -3,146 +3,361 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Дашборд контроля</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<title>Дашборд ЛНК — СИБУР</title>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
   :root {
-    --dark: #00313C;
-    --teal: #008C95;
-    --mint: #77E2C3;
-    --red: #E64B38;
-    --bg: #F4F7F8;
+    --sibur-teal: #008C95;
+    --sibur-dark: #00313C;
+    --sibur-light: #77E2C3;
+    --sibur-red: #E64B38;
+    --page-bg: #F4F8F9;
+    --card-bg: #FFFFFF;
     --line: #E6EEEF;
+    --muted: #5B6B70;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 12px;
-    background: var(--bg);
-    font-family: "PT Sans", Arial, sans-serif;
-    color: var(--dark);
+    font-family: Arial, Helvetica, sans-serif;
+    background: var(--page-bg);
+    color: var(--sibur-dark);
   }
-  main { max-width: 980px; margin: 0 auto; }
+  header.topbar {
+    background: var(--sibur-dark);
+    color: #fff;
+    padding: 14px 16px;
+  }
+  header.topbar h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  header.topbar .sub { font-size: 13px; opacity: .75; margin-top: 2px; }
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 16px 12px 40px;
+  }
+  section.card {
+    background: var(--card-bg);
+    border-radius: 12px;
+    box-shadow: 0 1px 4px rgba(0,49,60,.08);
+    padding: 16px;
+    margin: 14px 0;
+  }
+  h2 {
+    font-size: 17px;
+    margin: 0 0 12px;
+    border-left: 4px solid var(--sibur-teal);
+    padding-left: 10px;
+  }
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+  /* ---- Панель фильтров ---- */
   .filters {
-    background: #fff;
-    border-radius: 16px;
-    padding: 14px;
-    margin-bottom: 14px;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
   }
+  .filters label { font-size: 13px; color: var(--muted); }
   .filters input[type="date"] {
     border: 1px solid var(--line);
     border-radius: 8px;
-    padding: 8px;
-    font-size: 15px;
-    color: var(--dark);
+    padding: 7px 8px;
+    font-size: 14px;
+    color: var(--sibur-dark);
+    background: #fff;
   }
-  .filters button {
+  .btn {
     border: none;
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 8px 14px;
     font-size: 14px;
     cursor: pointer;
-    background: #EAF5F6;
-    color: var(--dark);
+    background: #EEF4F5;
+    color: var(--sibur-dark);
+    transition: background .15s;
   }
-  .filters button.primary { background: var(--teal); color: #fff; }
-  section {
-    background: #fff;
-    border-radius: 16px;
-    padding: 16px;
-    margin-bottom: 14px;
-  }
-  h2 {
-    margin: 0 0 12px;
-    font-size: 18px;
-    line-height: 1.3;
-    padding-left: 10px;
-    border-left: 4px solid var(--teal);
-  }
-  .hint { font-size: 13px; color: #5b6b70; margin: 0 0 10px; }
-  .table-scroll { overflow-x: auto; }
-  table.report { border-collapse: collapse; width: 100%; font-size: 14px; }
-  table.report th {
-    background: var(--dark);
-    color: #fff;
-    padding: 8px 10px;
-    text-align: left;
-    white-space: nowrap;
-    font-weight: 600;
-  }
-  table.report td { padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td.num, th.num { text-align: right; }
-  td.total, th.total { background: #EAF5F6; font-weight: 600; }
-  tr.grand td { font-weight: 700; border-top: 2px solid var(--dark); }
-  .hours-col { min-width: 92px; }
-  .hours-input {
-    width: 80px;
-    padding: 6px 8px;
-    border: 1px solid var(--teal);
+  .btn:hover { background: #DCEBEC; }
+  .btn.primary { background: var(--sibur-teal); color: #fff; }
+  .btn.primary:hover { background: #00767E; }
+  .btn.ghost { background: #fff; border: 1px solid var(--line); }
+  .btn.ghost:hover { background: #F0F7F8; }
+  /* ---- Статусы ---- */
+  .loading, .empty, .error {
+    padding: 14px;
     border-radius: 8px;
     font-size: 14px;
-    color: var(--dark);
-    text-align: right;
   }
-  .hours-input:focus { outline: 2px solid var(--teal); }
-  .chart-wrap { position: relative; width: 100%; }
-  .loading, .empty, .error { font-size: 14px; padding: 10px 0; }
-  .error { color: var(--red); background: #FDECEA; border-radius: 8px; padding: 10px; }
+  .loading { color: var(--muted); background: #F0F7F8; }
+  .empty   { color: var(--muted); background: #F7F9FA; }
+  .error   { color: #8C1D18; background: #FDECEA; }
+  /* ---- Таблицы ---- */
+  table.report {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 14px;
+  }
+  table.report th, table.report td {
+    border-bottom: 1px solid var(--line);
+    padding: 7px 9px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  table.report th { background: #F0F7F8; color: var(--sibur-dark); }
+  table.report th.name, table.report td.name { text-align: left; }
+  table.report th.method, table.report td.method { text-align: left; }
+  table.report tr.total td {
+    font-weight: 700;
+    border-top: 2px solid var(--sibur-dark);
+    background: #F0F7F8;
+  }
+  /* ---- Графики ---- */
+  .chart-box { position: relative; height: 320px; margin-top: 14px; }
+  #workout-total {
+    font-size: 14px;
+    background: #F0F7F8;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  /* ---- Панель внесения времени ---- */
+  .time-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .time-form input, .time-form select {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 9px;
+    font-size: 14px;
+    color: var(--sibur-dark);
+    background: #fff;
+  }
+  .time-form input[type="number"] { width: 110px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #EAF7F5;
+    border: 1px solid #BFE6E0;
+    border-radius: 16px;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .chip.out { opacity: .45; }
+  .chip .x {
+    cursor: pointer;
+    font-weight: 700;
+    color: var(--sibur-red);
+    padding: 0 2px;
+  }
+  .footer-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  /* ---- Сводная таблица: прокрутка влево-вправо, фамилии закреплены ---- */
+  .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.report.summary th:first-child,
+  table.report.summary td:first-child {
+    position: sticky;
+    left: 0;
+    background: #fff;
+    z-index: 1;
+    box-shadow: 2px 0 4px rgba(0,49,60,.06);
+  }
+  table.report.summary th:first-child { background: #F0F7F8; }
+  .fact-input {
+    width: 84px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 7px;
+    font-size: 14px;
+    text-align: right;
+    color: var(--sibur-dark);
+    background: #F4FBF9;
+  }
+  .fact-input:focus { outline: 2px solid var(--sibur-teal); background: #fff; }
 </style>
 </head>
 <body>
+
+<header class="topbar">
+  <h1>Дашборд ЛНК</h1>
+  <div class="sub">Лаборатория неразрушающего контроля</div>
+</header>
+
 <main>
+  <!-- Фильтры -->
+  <section class="card">
+    <div class="filters">
+      <label>с <input type="date" id="date-from"></label>
+      <label>по <input type="date" id="date-to"></label>
+      <button class="btn primary" id="period-btn">За период</button>
+      <button class="btn" id="today-btn">Сегодня</button>
+      <button class="btn" id="yesterday-btn">Вчера</button>
+      <button class="btn" id="week-btn">Неделя</button>
+      <button class="btn" id="month-btn">Месяц</button>
+      <label>день <input type="date" id="date-day"></label>
+      <button class="btn" id="refresh-btn">Обновить</button>
+      <button class="btn ghost" id="download-btn">Скачать базу (xlsx)</button>
+    </div>
+  </section>
 
-  <div class="filters">
-    <label>с <input type="date" id="date-from"></label>
-    <label>по <input type="date" id="date-to"></label>
-    <button id="period-btn" class="primary">Обновить</button>
-    <button id="today-btn">Сегодня</button>
-    <button id="yesterday-btn">Вчера</button>
-    <button id="week-btn">Неделя</button>
-    <button id="month-btn">Месяц</button>
-    <input type="date" id="date-day" title="Отдельный день">
-    <button id="refresh-btn">Обновить данные</button>
-    <button id="download-btn">Скачать базу (xlsx)</button>
-  </div>
-
-  <section>
+  <!-- Проведено фактически -->
+  <section class="card">
     <h2>Проведено фактически по видам контроля</h2>
     <div id="fact-table-box"><div class="loading">Загружаю данные…</div></div>
-    <div class="chart-wrap" style="height:300px"><canvas id="chart-fact"></canvas></div>
+    <div class="chart-box"><canvas id="chart-fact"></canvas></div>
   </section>
 
-  <section>
+  <!-- По фамилиям -->
+  <section class="card">
     <h2>По фамилиям (зачёт каждому участнику совместной работы)</h2>
-    <div id="surname-table-box"><div class="loading">Загружаю данные…</div></div>
-    <div id="surn-chart-wrap" class="chart-wrap" style="height:260px"><canvas id="chart-surnames"></canvas></div>
+    <div id="surname-table-box"></div>
+    <div class="chart-box" id="surn-chart-wrap"><canvas id="chart-surnames"></canvas></div>
   </section>
 
-  <section>
-    <h2>Выработка в часах (норма × коэффициент)</h2>
-    <div id="workout-total" class="hint"></div>
-    <div id="wrap-workout-surnames" class="chart-wrap" style="height:280px"><canvas id="chart-workout-surnames"></canvas></div>
+  <!-- Выработка в часах -->
+  <section class="card">
+    <h2>Выработка в часах (с учётом коэффициента)</h2>
+    <div id="workout-total"></div>
+    <div class="chart-box" id="wrap-workout-surnames"><canvas id="chart-workout-surnames"></canvas></div>
+    <div class="chart-box"><canvas id="chart-workout-methods"></canvas></div>
+    <div id="workout-table-box"></div>
   </section>
 
-  <section>
-    <h2>Выработка по методам, часы и процент</h2>
-    <p class="hint">чел·час по нормам · впишите фактически отработанные часы в столбец «Факт, часы» — процент посчитается сразу. Часы хранятся только на вашем устройстве.</p>
-    <div id="summary-table-box"><div class="loading">Загружаю данные…</div></div>
-    <div id="wrap-summary" class="chart-wrap" style="height:280px; margin-top:14px"><canvas id="chart-summary"></canvas></div>
+  <!-- Внесение времени -->
+  <section class="card">
+    <h2>Внесение фактически отработанного времени</h2>
+    <p class="hint">Внести часы можно за любого сотрудника: в форме ниже или прямо в таблице выработки. Часы сохраняются на этом устройстве и не видны другим.</p>
+    <div id="time-box"><div class="loading">Загружаю…</div></div>
   </section>
 
-  <section>
-    <h2>Выработка по методам (общая)</h2>
-    <div class="chart-wrap" style="height:320px"><canvas id="chart-workout-methods"></canvas></div>
-    <div id="workout-table-box" style="margin-top:14px"></div>
+  <!-- Сводная таблица: выработка, часы, процент + топ-график -->
+  <section class="card">
+    <h2>Выработка по сотрудникам</h2>
+    <p class="hint">Выработка по каждому методу в чел·часах. Впишите в столбец «Факт, часы» фактически отработанное время — процент посчитается сразу: норма ÷ факт × 100. 100% — работа ровно по норме. Таблица листается влево-вправо, фамилии остаются на месте.</p>
+    <div class="table-scroll"><div id="summary-box"><div class="loading">Загружаю данные…</div></div></div>
+    <div class="chart-box" id="top-chart-wrap"><canvas id="chart-top"></canvas></div>
   </section>
-
 </main>
+
+<script>
+// ===== Форматирование чисел: 12345.6 -> 12 345,6 =====
+function fmt(v) {
+  if (v === null || v === undefined || isNaN(v)) return "—";
+  let n = Math.round(v * 100) / 100;
+  let parts = String(n).split(".");
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  return parts.join(",");
+}
+
+// ===== Дата: привести ячейку к строке YYYY-MM-DD =====
+function parseDateCell(v) {
+  if (v instanceof Date && !isNaN(v)) {
+    return v.getFullYear() + "-" + String(v.getMonth() + 1).padStart(2, "0") +
+           "-" + String(v.getDate()).padStart(2, "0");
+  }
+  if (typeof v === "number") {
+    const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+    if (isNaN(d)) return null;
+    return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") +
+           "-" + String(d.getUTCDate()).padStart(2, "0");
+  }
+  if (typeof v === "string") {
+    const s = v.trim();
+    let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + "-" + m[2] + "-" + m[3];
+    m = s.match(/^(\d{1,2})[.\\/](\d{1,2})[.\\/](\d{4})/);
+    if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+  }
+  return null;
+}
+
+// ===== Скачать xlsx и разобрать все листы в массивы объектов =====
+async function fetchWorkbook(url) {
+  const res = await fetch(url + (url.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now());
+  if (!res.ok) throw new Error("Файл данных недоступен (HTTP " + res.status + ")");
+  const buf = await res.arrayBuffer();
+  const wb = XLSX.read(buf, { type: "array", cellDates: true });
+  const out = {};
+  wb.SheetNames.forEach(name => {
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null });
+    if (!aoa.length) { out[name] = []; return; }
+    const head = aoa[0].map(h => String(h === null || h === undefined ? "" : h).trim());
+    out[name] = aoa.slice(1)
+      .filter(r => r.some(c => c !== null && c !== ""))
+      .map(r => {
+        const obj = {};
+        head.forEach((h, i) => { if (h) obj[h] = r[i]; });
+        return obj;
+      });
+  });
+  return out;
+}
+
+// ===== Фильтр по периоду =====
+function filterByPeriod(rows, from, to) {
+  return rows.filter(r => {
+    const d = parseDateCell(r["Дата"]);
+    if (!d) return false;
+    return (!from || d >= from) && (!to || d <= to);
+  });
+}
+
+// ===== «Проведено фактически»: сумма по видам контроля =====
+function factByMethod(rows) {
+  const acc = {};
+  rows.forEach(r => {
+    const m = r["Вид контроля"];
+    if (!m) return;
+    const q = Number(r["Количество"]);
+    acc[m] = (acc[m] || 0) + (isNaN(q) ? 1 : q);
+  });
+  return Object.keys(acc).map(m => [m, acc[m]]).sort((a, b) => b[1] - a[1]);
+}
+
+// ===== Сводка «фамилия × метод» из листа «Детально» =====
+function pivotBySurname(rows, order) {
+  const acc = {};
+  const present = {};
+  rows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return;
+    if (!acc[name]) acc[name] = {};
+    order.forEach(m => {
+      const v = r[m];
+      if (typeof v === "number" && v > 0) {
+        acc[name][m] = (acc[name][m] || 0) + v;
+        present[m] = true;
+      }
+    });
+  });
+  const cols = order.filter(m => present[m]);
+  const out = Object.keys(acc).sort().map(name => {
+    const r = { "Фамилия": name };
+    let total = 0;
+    cols.forEach(m => { r[m] = Math.round((acc[name][m] || 0) * 100) / 100; total += r[m]; });
+    r["ИТОГО"] = Math.round(total * 100) / 100;
+    return r;
+  });
+  return { rows: out, cols: cols.concat(["ИТОГО"]) };
+}
+
+// ===== Стартовые даты: с начала месяца по сегодня =====
+(function initDates() {
+  const d = new Date();
+  const first = new Date(d.getFullYear(), d.getMonth(), 1);
+  document.getElementById("date-from").value =
+    first.getFullYear() + "-" + String(first.getMonth() + 1).padStart(2, "0") +
+    "-" + String(first.getDate()).padStart(2, "0");
+  document.getElementById("date-to").value =
+    d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
+    "-" + String(d.getDate()).padStart(2, "0");
+})();
+</script>
+
 <script src="main.js"></script>
+<script>loadReport();</script>
 </body>
 </html>
