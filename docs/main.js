@@ -1,4 +1,5 @@
-// Дашборд: таблицы, графики, фильтр по датам и дням, выработка в часах
+// Дашборд: таблицы, графики, фильтр по датам и дням, выработка в часах,
+// внесение фактического времени (только в памяти страницы, без сохранения)
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
                       "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
@@ -26,6 +27,18 @@ const SIBUR_COLORS = ["#008C95", "#77E2C3", "#E64B38", "#008DFC", "#FCC217",
                       "#00313C", "#FC786E", "#2E3187", "#00B4A0", "#5BC0DE"];
 
 let factChart = null, surnameChart = null, workoutSurnChart = null, workoutMethChart = null;
+
+// ---- Внесённое время: живёт только в памяти открытой страницы ----
+// Никаких серверов и баз: закрыли приложение — список очистился.
+let timeEntries = [];      // {date: "ГГГГ-ММ-ДД", surname: "...", hours: число}
+let currentPivotRows = []; // последняя сводка по фамилиям за выбранный период
+
+const SURNAME_LIST = [
+  "Салахов", "Абдуллин", "Арифуллин", "Аскаров", "Ахметзянова",
+  "Евстафьев", "Зарипова", "Зименкова", "Калачев", "Кедров",
+  "Косенков", "Мазитов", "Миронов", "Мухамедзянова", "Петров",
+  "Сафин", "Степанов", "Хадеева", "Хаметсафина", "Шустов"
+];
 
 // Плагин: подписывает значение у каждой полосы/столбца
 function barValuePlugin(horizontal) {
@@ -76,6 +89,11 @@ function shiftedDate(days) {
 function iso(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
          "-" + String(d.getDate()).padStart(2, "0");
+}
+function ruDate(isoStr) {
+  if (!isoStr) return "";
+  const p = isoStr.split("-");
+  return p[2] + "." + p[1] + "." + p[0];
 }
 
 // ---- Расчёт выработки в чел·час ----
@@ -149,7 +167,11 @@ async function loadReport() {
       surnBox.innerHTML = tableHTML(header, body, ["name"].concat(cols.map(() => "num")));
     }
 
+    currentPivotRows = rows;
     drawCharts(fact, rows, cols, detailRows);
+    renderTimeBox();
+    renderPercentTable();
+    renderMethTimeTable();
   } catch (e) {
     factBox.innerHTML = "";
     surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
@@ -172,6 +194,176 @@ function tableHTML(header, body, classes) {
   });
   html += "</tbody></table>";
   return html;
+}
+
+// ================= ВНЕСЕНИЕ ФАКТИЧЕСКОГО ВРЕМЕНИ =================
+
+function currentPeriod() {
+  return {
+    from: document.getElementById("date-from").value,
+    to: document.getElementById("date-to").value
+  };
+}
+
+function inPeriod(dateStr, from, to) {
+  return dateStr >= from && dateStr <= to;
+}
+
+function renderTimeBox() {
+  const box = document.getElementById("time-box");
+  if (!box) return;
+  let html = "";
+
+  html += '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:10px 0;">';
+  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Дата' +
+          '<input type="date" id="time-date" value="' + iso(new Date()) + '" ' +
+          'style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;"></label>';
+  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Фамилия' +
+          '<select id="time-surname" style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;">' +
+          SURNAME_LIST.map(s => '<option>' + s + "</option>").join("") + "</select></label>";
+  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Часов' +
+          '<input type="number" id="time-hours" step="0.5" min="0" placeholder="например 8" ' +
+          'style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;width:110px;"></label>';
+  html += '<button id="time-add-btn" style="padding:8px 16px;background:#008C95;color:#fff;border:none;' +
+          'border-radius:6px;font-size:14px;cursor:pointer;">Добавить</button>';
+  if (timeEntries.length) {
+    html += '<button id="time-clear-btn" style="padding:8px 12px;background:#fff;color:#E64B38;' +
+            'border:1px solid #E64B38;border-radius:6px;font-size:13px;cursor:pointer;">Очистить всё</button>';
+  }
+  html += "</div>";
+
+  if (timeEntries.length === 0) {
+    html += '<div class="empty">Внесённых часов пока нет. Записи живут до закрытия приложения — в базу они не сохраняются.</div>';
+  } else {
+    const per = currentPeriod();
+    const rows = timeEntries.map((t, i) =>
+      '<span style="display:inline-flex;align-items:center;gap:6px;background:' +
+      (inPeriod(t.date, per.from, per.to) ? "#E4F4F2" : "#F0F0F0") +
+      ';border-radius:14px;padding:3px 10px;font-size:13px;color:#00313C;margin:2px;">' +
+      ruDate(t.date) + " · " + t.surname.replace(/</g, "&lt;") + " · " + fmt(t.hours) + " ч" +
+      '<button data-idx="' + i + '" class="time-del" title="Удалить" ' +
+      'style="border:none;background:none;color:#E64B38;cursor:pointer;font-size:14px;line-height:1;">×</button></span>'
+    ).join("");
+    html += '<div style="margin:6px 0;">' + rows + "</div>";
+  }
+  box.innerHTML = html;
+
+  const addBtn = document.getElementById("time-add-btn");
+  if (addBtn) addBtn.addEventListener("click", addTimeEntry);
+  const clrBtn = document.getElementById("time-clear-btn");
+  if (clrBtn) clrBtn.addEventListener("click", () => { timeEntries = []; renderTimeBox(); renderPercentTable(); });
+  box.querySelectorAll(".time-del").forEach(b => b.addEventListener("click", () => {
+    timeEntries.splice(parseInt(b.dataset.idx, 10), 1);
+    renderTimeBox();
+    renderPercentTable();
+  }));
+}
+
+function addTimeEntry() {
+  const d = document.getElementById("time-date").value;
+  const s = document.getElementById("time-surname").value;
+  const raw = document.getElementById("time-hours").value;
+  const h = parseFloat(String(raw).replace(",", "."));
+  if (!d || !s || !(h > 0)) {
+    alert("Заполните дату, фамилию и часы (больше нуля).");
+    return;
+  }
+  timeEntries.push({ date: d, surname: s, hours: h });
+  renderTimeBox();
+  renderPercentTable();
+}
+
+function hoursBySurnameInPeriod(from, to) {
+  const acc = {};
+  timeEntries.forEach(t => {
+    if (!inPeriod(t.date, from, to)) return;
+    acc[t.surname] = (acc[t.surname] || 0) + t.hours;
+  });
+  return acc;
+}
+
+function renderPercentTable() {
+  const box = document.getElementById("percent-table-box");
+  if (!box) return;
+  const per = currentPeriod();
+  const normMap = {};
+  workoutBySurname(currentPivotRows).forEach(([name, v]) => { normMap[name] = v; });
+  const factMap = hoursBySurnameInPeriod(per.from, per.to);
+
+  const names = [];
+  Object.keys(normMap).forEach(n => { if (names.indexOf(n) < 0) names.push(n); });
+  Object.keys(factMap).forEach(n => { if (names.indexOf(n) < 0) names.push(n); });
+
+  if (names.length === 0) {
+    box.innerHTML = '<div class="empty">За выбранный период нет ни нормы, ни внесённых часов.</div>';
+    return;
+  }
+
+  names.sort((a, b) => (normMap[b] || 0) - (normMap[a] || 0));
+
+  let totalNorm = 0, totalFact = 0;
+  const body = names.map(n => {
+    const nv = normMap[n] || 0;
+    const fv = factMap[n] || 0;
+    totalNorm += nv;
+    totalFact += fv;
+    const pct = fv > 0 ? (nv / fv * 100) : null;
+    return [n, nv ? fmt(nv) : "—", fv ? fmt(fv) : "—", pct === null ? "—" : fmt(pct) + " %"];
+  });
+  const totalPct = totalFact > 0 ? fmt(totalNorm / totalFact * 100) + " %" : "—";
+  body.push(["ВСЕГО", totalNorm ? fmt(totalNorm) : "—", totalFact ? fmt(totalFact) : "—", totalPct]);
+
+  box.innerHTML =
+    '<div style="font-size:13px;color:#555;margin-bottom:6px;">' +
+    "Норма — за период с " + ruDate(per.from) + " по " + ruDate(per.to) +
+    " (считается из базы). Факт — часы, внесённые на этой странице за тот же период." +
+    "</div>" + tableHTML(["Фамилия", "Норма, чел·час", "Факт, часы", "Выработка, %"],
+                         body, ["name", "num", "num", "num"]);
+}
+
+// ================= НОРМА ВРЕМЕНИ ПО МЕТОДАМ =================
+
+function renderMethTimeTable() {
+  const box = document.getElementById("meth-time-table-box");
+  if (!box) return;
+
+  const colsSet = {};
+  currentPivotRows.forEach(r => {
+    Object.keys(r).forEach(key => {
+      if (key !== "Фамилия" && NORMS[key] && typeof r[key] === "number" && r[key] > 0) {
+        colsSet[key] = true;
+      }
+    });
+  });
+  const cols = METHOD_ORDER.filter(m => colsSet[m]);
+  Object.keys(colsSet).forEach(m => { if (cols.indexOf(m) < 0) cols.push(m); });
+
+  if (!currentPivotRows.length || cols.length === 0) {
+    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    return;
+  }
+
+  const header = ["Фамилия"].concat(cols).concat(["ИТОГО"]);
+  const rowsOut = [];
+  let grandTotal = 0;
+  currentPivotRows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return;
+    let rowTotal = 0;
+    const line = cols.map(m => {
+      const v = r[m];
+      if (!(typeof v === "number") || !(v > 0)) return 0;
+      const x = v * NORMS[m][0] * NORMS[m][1];
+      rowTotal += x;
+      return x;
+    });
+    grandTotal += rowTotal;
+    rowsOut.push([name].concat(line.map(x => fmt(x))).concat([fmt(rowTotal)]));
+  });
+  rowsOut.push(["ВСЕГО"].concat(cols.map(() => "—")).concat([fmt(grandTotal)]));
+
+  const classes = ["name"].concat(cols.map(() => "num")).concat(["num"]);
+  box.innerHTML = tableHTML(header, rowsOut, classes);
 }
 
 function drawCharts(fact, rows, cols, detailRows) {
