@@ -1,5 +1,7 @@
-// Дашборд: таблицы, графики, фильтр по датам и дням, выработка в часах,
-// внесение фактического времени (только в памяти страницы, без сохранения)
+// Дашборд: таблицы, графики, фильтр по датам и дням, выработка в часах
+
+const DATA_URL = "data.xlsx";
+const DATA_DOWNLOAD_URL = "data.xlsx";
 
 const METHOD_ORDER = ["ВИК", "МПД", "РК", "УЗК", "УЗК стыков", "УЗТ",
                       "ПВК", "МПК", "СА", "ТВ", "МГ", "МИ", "МКК", "Заключений"];
@@ -28,17 +30,63 @@ const SIBUR_COLORS = ["#008C95", "#77E2C3", "#E64B38", "#008DFC", "#FCC217",
 
 let factChart = null, surnameChart = null, workoutSurnChart = null, workoutMethChart = null;
 
-// ---- Внесённое время: живёт только в памяти открытой страницы ----
-// Никаких серверов и баз: закрыли приложение — список очистился.
-let timeEntries = [];      // {date: "ГГГГ-ММ-ДД", surname: "...", hours: число}
-let currentPivotRows = []; // последняя сводка по фамилиям за выбранный период
+// Состояние: список фамилий из базы и последний выбранный период
+let SURNAME_LIST = [];
+let lastPivot = null, lastPeriod = null;
 
-const SURNAME_LIST = [
-  "Салахов", "Абдуллин", "Арифуллин", "Аскаров", "Ахметзянова",
-  "Евстафьев", "Зарипова", "Зименкова", "Калачев", "Кедров",
-  "Косенков", "Мазитов", "Миронов", "Мухамедзянова", "Петров",
-  "Сафин", "Степанов", "Хадеева", "Хаметсафина", "Шустов"
-];
+// ---- Мелкие утилиты ----
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+function num(v) {
+  if (typeof v === "number") return isNaN(v) ? 0 : v;
+  if (typeof v !== "string") return 0;
+  const x = parseFloat(v.replace(",", ".").replace(/\s/g, ""));
+  return isNaN(x) ? 0 : x;
+}
+function fmt(v) {
+  if (typeof v !== "number" || isNaN(v)) return (v == null) ? "" : String(v);
+  const r = Math.round(v * 100) / 100;
+  return r.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+}
+function iso(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
+         "-" + String(d.getDate()).padStart(2, "0");
+}
+function isoDate(d) { return iso(d); }
+function normDate(v) {
+  if (v == null || v === "") return "";
+  if (v instanceof Date) return isoDate(v);
+  if (typeof v === "number") {
+    const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+    return isNaN(d) ? "" : isoDate(d);
+  }
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/);
+  if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+  const d = new Date(s);
+  return isNaN(d) ? s.slice(0, 10) : isoDate(d);
+}
+
+function monthRange() {
+  const d = new Date();
+  const first = new Date(d.getFullYear(), d.getMonth(), 1);
+  return { from: iso(first), to: iso(d) };
+}
+function weekRange() {
+  const d = new Date();
+  const dow = (d.getDay() + 6) % 7; // понедельник = 0
+  const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow);
+  return { from: iso(mon), to: iso(d) };
+}
+function shiftedDate(days) {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return iso(d);
+}
 
 // Плагин: подписывает значение у каждой полосы/столбца
 function barValuePlugin(horizontal) {
@@ -70,30 +118,69 @@ function barValuePlugin(horizontal) {
   };
 }
 
-function monthRange() {
-  const d = new Date();
-  const first = new Date(d.getFullYear(), d.getMonth(), 1);
-  return { from: iso(first), to: iso(d) };
+// ---- Чтение базы ----
+async function fetchWorkbook(url) {
+  const buf = await fetch(url + "?t=" + Date.now()).then(r => {
+    if (!r.ok) throw new Error("не удалось скачать data.xlsx (код " + r.status + ")");
+    return r.arrayBuffer();
+  });
+  const wb = XLSX.read(buf, { type: "array", cellDates: true });
+  const out = {};
+  wb.SheetNames.forEach(name => {
+    out[name] = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: "" });
+  });
+  return out;
 }
-function weekRange() {
-  const d = new Date();
-  const dow = (d.getDay() + 6) % 7; // понедельник = 0
-  const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow);
-  return { from: iso(mon), to: iso(d) };
+
+function filterByPeriod(rows, from, to) {
+  return (rows || []).filter(r => {
+    const d = normDate(r["Дата"]);
+    if (!d) return false;
+    if (from && d < from) return false;
+    if (to && d > to) return false;
+    return true;
+  });
 }
-function shiftedDate(days) {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return iso(d);
+
+// --- Таблица «Проведено фактически»: сумма по видам контроля ---
+function factByMethod(rows) {
+  const acc = {};
+  rows.forEach(r => {
+    const m = r["Вид контроля"];
+    if (!m) return;
+    acc[m] = (acc[m] || 0) + num(r["Проведено"]);
+  });
+  const out = [];
+  METHOD_ORDER.forEach(m => { if (acc[m]) out.push([m, acc[m]]); });
+  Object.keys(acc).forEach(m => {
+    if (METHOD_ORDER.indexOf(m) < 0) out.push([m, acc[m]]);
+  });
+  return out;
 }
-function iso(d) {
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") +
-         "-" + String(d.getDate()).padStart(2, "0");
-}
-function ruDate(isoStr) {
-  if (!isoStr) return "";
-  const p = isoStr.split("-");
-  return p[2] + "." + p[1] + "." + p[0];
+
+// --- Сводка по фамилиям: строка на фамилию, столбец на метод ---
+function pivotBySurname(rows, methodOrder) {
+  const rowsMap = {};
+  const colsSet = new Set();
+  rows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return;
+    if (!rowsMap[name]) rowsMap[name] = { "Фамилия": name };
+    methodOrder.forEach(m => {
+      const v = num(r[m]);
+      if (v) {
+        rowsMap[name][m] = (rowsMap[name][m] || 0) + v;
+        colsSet.add(m);
+      }
+    });
+  });
+  const out = Object.keys(rowsMap).sort((a, b) => a.localeCompare(b, "ru")).map(name => rowsMap[name]);
+  const cols = methodOrder.filter(m => colsSet.has(m));
+  if (out.length) cols.push("ИТОГО");
+  out.forEach(r => {
+    r["ИТОГО"] = cols.reduce((s, c) => s + (c === "ИТОГО" ? 0 : (r[c] || 0)), 0);
+  });
+  return { rows: out, cols: cols };
 }
 
 // ---- Расчёт выработки в чел·час ----
@@ -131,6 +218,181 @@ function workoutByMethod(pivotRows) {
     .sort((a, b) => b[1] - a[1]);
 }
 
+// ---- Хранение внесённых часов (только на этом устройстве) ----
+const TIME_KEY = "lnk_time_entries_v1";
+function loadEntries() {
+  try { return JSON.parse(localStorage.getItem(TIME_KEY) || "[]") || []; }
+  catch (e) { return []; }
+}
+function saveEntries(list) {
+  try { localStorage.setItem(TIME_KEY, JSON.stringify(list)); } catch (e) {}
+}
+
+// ---- Панель внесения времени ----
+function renderTimePanel() {
+  const box = document.getElementById("time-box");
+  if (!box) return;
+  const options = SURNAME_LIST.length
+    ? SURNAME_LIST.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join("")
+    : '<option value="">— загрузка данных… —</option>';
+  box.innerHTML =
+    '<div class="time-form">' +
+      '<div class="tf-field"><label>Дата</label>' +
+        '<input type="date" id="time-date"></div>' +
+      '<div class="tf-field"><label>Сотрудник</label>' +
+        '<select id="time-name">' + options + '</select></div>' +
+      '<div class="tf-field"><label>Часов</label>' +
+        '<input type="number" id="time-hours" min="0" max="24" step="0.1" placeholder="8"></div>' +
+      '<button id="time-add-btn" class="btn primary">Добавить</button>' +
+    '</div>' +
+    '<div id="time-entries" class="time-entries"></div>' +
+    '<p class="hint">Часы сохраняются только на этом устройстве: у каждого — свой список, у других он не меняется.</p>';
+  document.getElementById("time-date").value = iso(new Date());
+  document.getElementById("time-add-btn").addEventListener("click", addTimeEntry);
+  renderTimeEntries();
+}
+
+function renderTimeEntries() {
+  const box = document.getElementById("time-entries");
+  if (!box) return;
+  const list = loadEntries();
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">Записей пока нет.</div>';
+    return;
+  }
+  const from = lastPeriod ? lastPeriod.from : "";
+  const to = lastPeriod ? lastPeriod.to : "";
+  box.innerHTML = list.map((e, i) => {
+    const inPeriod = (!from || e.date >= from) && (!to || e.date <= to);
+    return '<span class="chip' + (inPeriod ? "" : " muted") + '">' +
+      esc(e.date) + " · " + esc(e.name) + " · " + fmt(num(e.hours)) + " ч" +
+      '<button class="chip-x" data-i="' + i + '" title="Удалить">×</button></span>';
+  }).join("") + '<button id="time-clear-btn" class="btn small">Очистить всё</button>';
+  box.querySelectorAll(".chip-x").forEach(b => b.addEventListener("click", () => {
+    const l = loadEntries();
+    l.splice(Number(b.dataset.i), 1);
+    saveEntries(l);
+    renderTimeEntries();
+    refreshPercent();
+  }));
+  const clearBtn = document.getElementById("time-clear-btn");
+  if (clearBtn) clearBtn.addEventListener("click", () => {
+    saveEntries([]);
+    renderTimeEntries();
+    refreshPercent();
+  });
+}
+
+function addTimeEntry() {
+  const date = document.getElementById("time-date").value;
+  const name = document.getElementById("time-name").value;
+  const hours = num(document.getElementById("time-hours").value);
+  if (!date) { alert("Выберите дату"); return; }
+  if (!name) { alert("Выберите сотрудника"); return; }
+  if (!(hours > 0)) { alert("Укажите часы"); return; }
+  const list = loadEntries();
+  list.push({ date: date, name: name, hours: Math.round(hours * 100) / 100 });
+  saveEntries(list);
+  document.getElementById("time-hours").value = "";
+  renderTimeEntries();
+  refreshPercent();
+}
+
+function refreshPercent() {
+  if (lastPivot && lastPeriod) renderPercent(lastPivot, lastPeriod.from, lastPeriod.to);
+}
+
+// ---- Таблица «Процент выработки» ----
+function renderPercent(pivotRows, from, to) {
+  const box = document.getElementById("percent-table-box");
+  if (!box) return;
+  const norm = workoutBySurname(pivotRows);
+  if (!norm.length) {
+    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    return;
+  }
+  const fact = {};
+  loadEntries().forEach(e => {
+    if (!e.date) return;
+    if (from && e.date < from) return;
+    if (to && e.date > to) return;
+    fact[e.name] = (fact[e.name] || 0) + num(e.hours);
+  });
+  const rows = norm.map(pair => {
+    const f = Math.round((fact[pair[0]] || 0) * 100) / 100;
+    const p = (f > 0 && pair[1] > 0) ? pair[1] / f * 100 : null;
+    return [pair[0], pair[1], f, p];
+  });
+  const totN = rows.reduce((s, r) => s + r[1], 0);
+  const totF = rows.reduce((s, r) => s + r[2], 0);
+  rows.push(["ВСЕГО", Math.round(totN * 100) / 100, Math.round(totF * 100) / 100,
+             totF > 0 ? totN / totF * 100 : null]);
+  box.innerHTML = tableHTML(
+    ["Фамилия", "Норма, чел·час", "Факт, часы", "Выработка, %"],
+    rows.map(r => [
+      esc(r[0]),
+      fmt(r[1]),
+      r[2] > 0 ? fmt(r[2]) : "—",
+      r[3] != null ? fmt(r[3]) : "—"
+    ]),
+    ["name", "num", "num", "num"]
+  );
+}
+
+// ---- Таблица «Норма времени по методам, чел·час» ----
+function renderMethodTime(pivotRows) {
+  const box = document.getElementById("meth-time-table-box");
+  if (!box) return;
+  if (!pivotRows.length) {
+    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    return;
+  }
+  const matrix = {};
+  const methSet = new Set();
+  pivotRows.forEach(r => {
+    const name = r["Фамилия"];
+    if (!name) return;
+    matrix[name] = matrix[name] || {};
+    Object.keys(r).forEach(k => {
+      const spec = NORMS[k];
+      const v = r[k];
+      if (spec && typeof v === "number" && v > 0) {
+        matrix[name][k] = (matrix[name][k] || 0) + v * spec[0] * spec[1];
+        methSet.add(k);
+      }
+    });
+  });
+  const others = Object.keys(matrix).reduce((a, name) => {
+    Object.keys(matrix[name]).forEach(k => { if (!METHOD_ORDER.includes(k)) a.add(k); });
+    return a;
+  }, new Set());
+  const cols = METHOD_ORDER.filter(m => methSet.has(m)).concat(Array.from(others));
+  const header = ["Фамилия"].concat(cols, "ИТОГО");
+  const body = Object.keys(matrix).sort((a, b) => a.localeCompare(b, "ru")).map(name => {
+    const row = [esc(name)];
+    let tot = 0;
+    cols.forEach(m => {
+      const v = matrix[name][m];
+      if (v != null) tot += v;
+      row.push(v != null ? fmt(v) : "");
+    });
+    row.push(fmt(tot));
+    return row;
+  });
+  const totals = ["ВСЕГО"];
+  let grand = 0;
+  cols.forEach(m => {
+    const s = Object.keys(matrix).reduce((a, name) => a + (matrix[name][m] || 0), 0);
+    grand += s;
+    totals.push(fmt(s));
+  });
+  totals.push(fmt(grand));
+  body.push(totals);
+  box.innerHTML = tableHTML(header, body,
+    ["name"].concat(cols.map(() => "num"), "num"));
+}
+
+// ---- Основная загрузка ----
 async function loadReport() {
   const factBox = document.getElementById("fact-table-box");
   const surnBox = document.getElementById("surname-table-box");
@@ -139,11 +401,19 @@ async function loadReport() {
 
   const from = document.getElementById("date-from").value;
   const to = document.getElementById("date-to").value;
+  lastPeriod = { from: from, to: to };
 
   try {
     const wb = await fetchWorkbook(DATA_URL);
+    const allDetail = wb["Детально"] || [];
+    // список фамилий для формы внесения времени — из всей базы, без фильтра
+    SURNAME_LIST = Array.from(new Set(allDetail
+      .map(r => r["Фамилия"]).filter(n => n)))
+      .sort((a, b) => a.localeCompare(b, "ru"));
+    renderTimePanel();
+
     const factRows = filterByPeriod(wb["Факт детально"] || [], from, to);
-    const detailRows = filterByPeriod(wb["Детально"] || [], from, to);
+    const detailRows = filterByPeriod(allDetail, from, to);
 
     // --- Таблица «Проведено фактически» ---
     const fact = factByMethod(factRows);
@@ -151,31 +421,31 @@ async function loadReport() {
       factBox.innerHTML = '<div class="empty">За выбранный период данных нет. Нажмите «Обновить» позже — возможно, воркфлоу ещё не отработал.</div>';
     } else {
       factBox.innerHTML = tableHTML(["Вид контроля", "Проведено"],
-        fact.map(([m, v]) => [m, fmt(v)]), ["method", "num"]);
+        fact.map(pair => [esc(pair[0]), fmt(pair[1])]), ["method", "num"]);
     }
 
     // --- Таблица «По фамилиям» ---
-    const { rows, cols } = pivotBySurname(detailRows, METHOD_ORDER);
-    if (rows.length === 0) {
+    const piv = pivotBySurname(detailRows, METHOD_ORDER);
+    lastPivot = piv.rows;
+    if (piv.rows.length === 0) {
       surnBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
     } else {
-      const header = ["Фамилия"].concat(cols);
-      const body = rows.map(r => header.map(h => {
+      const header = ["Фамилия"].concat(piv.cols);
+      const body = piv.rows.map(r => header.map(h => {
         const v = r[h];
-        return (typeof v === "number" && h !== "Фамилия") ? fmt(v) : v;
+        return (typeof v === "number" && h !== "Фамилия") ? fmt(v) : esc(v);
       }));
-      surnBox.innerHTML = tableHTML(header, body, ["name"].concat(cols.map(() => "num")));
+      surnBox.innerHTML = tableHTML(header, body, ["name"].concat(piv.cols.map(() => "num")));
     }
 
-    currentPivotRows = rows;
-    drawCharts(fact, rows, cols, detailRows);
-    renderTimeBox();
-    renderPercentTable();
-    renderMethTimeTable();
+    drawCharts(fact, piv.rows, piv.cols, detailRows);
+    renderPercent(piv.rows, from, to);
+    renderMethodTime(piv.rows);
   } catch (e) {
     factBox.innerHTML = "";
-    surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
+    surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + esc(e.message) +
       '<br>Если вы только что заливали файлы — подождите пару минут, GitHub обновляет кеш.</div>';
+    renderTimePanel();
   }
 }
 
@@ -196,181 +466,11 @@ function tableHTML(header, body, classes) {
   return html;
 }
 
-// ================= ВНЕСЕНИЕ ФАКТИЧЕСКОГО ВРЕМЕНИ =================
-
-function currentPeriod() {
-  return {
-    from: document.getElementById("date-from").value,
-    to: document.getElementById("date-to").value
-  };
-}
-
-function inPeriod(dateStr, from, to) {
-  return dateStr >= from && dateStr <= to;
-}
-
-function renderTimeBox() {
-  const box = document.getElementById("time-box");
-  if (!box) return;
-  let html = "";
-
-  html += '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:10px 0;">';
-  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Дата' +
-          '<input type="date" id="time-date" value="' + iso(new Date()) + '" ' +
-          'style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;"></label>';
-  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Фамилия' +
-          '<select id="time-surname" style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;">' +
-          SURNAME_LIST.map(s => '<option>' + s + "</option>").join("") + "</select></label>";
-  html += '<label style="display:flex;flex-direction:column;font-size:13px;color:#00313C;">Часов' +
-          '<input type="number" id="time-hours" step="0.5" min="0" placeholder="например 8" ' +
-          'style="padding:6px;border:1px solid #c9d6d8;border-radius:6px;font-size:14px;width:110px;"></label>';
-  html += '<button id="time-add-btn" style="padding:8px 16px;background:#008C95;color:#fff;border:none;' +
-          'border-radius:6px;font-size:14px;cursor:pointer;">Добавить</button>';
-  if (timeEntries.length) {
-    html += '<button id="time-clear-btn" style="padding:8px 12px;background:#fff;color:#E64B38;' +
-            'border:1px solid #E64B38;border-radius:6px;font-size:13px;cursor:pointer;">Очистить всё</button>';
-  }
-  html += "</div>";
-
-  if (timeEntries.length === 0) {
-    html += '<div class="empty">Внесённых часов пока нет. Записи живут до закрытия приложения — в базу они не сохраняются.</div>';
-  } else {
-    const per = currentPeriod();
-    const rows = timeEntries.map((t, i) =>
-      '<span style="display:inline-flex;align-items:center;gap:6px;background:' +
-      (inPeriod(t.date, per.from, per.to) ? "#E4F4F2" : "#F0F0F0") +
-      ';border-radius:14px;padding:3px 10px;font-size:13px;color:#00313C;margin:2px;">' +
-      ruDate(t.date) + " · " + t.surname.replace(/</g, "&lt;") + " · " + fmt(t.hours) + " ч" +
-      '<button data-idx="' + i + '" class="time-del" title="Удалить" ' +
-      'style="border:none;background:none;color:#E64B38;cursor:pointer;font-size:14px;line-height:1;">×</button></span>'
-    ).join("");
-    html += '<div style="margin:6px 0;">' + rows + "</div>";
-  }
-  box.innerHTML = html;
-
-  const addBtn = document.getElementById("time-add-btn");
-  if (addBtn) addBtn.addEventListener("click", addTimeEntry);
-  const clrBtn = document.getElementById("time-clear-btn");
-  if (clrBtn) clrBtn.addEventListener("click", () => { timeEntries = []; renderTimeBox(); renderPercentTable(); });
-  box.querySelectorAll(".time-del").forEach(b => b.addEventListener("click", () => {
-    timeEntries.splice(parseInt(b.dataset.idx, 10), 1);
-    renderTimeBox();
-    renderPercentTable();
-  }));
-}
-
-function addTimeEntry() {
-  const d = document.getElementById("time-date").value;
-  const s = document.getElementById("time-surname").value;
-  const raw = document.getElementById("time-hours").value;
-  const h = parseFloat(String(raw).replace(",", "."));
-  if (!d || !s || !(h > 0)) {
-    alert("Заполните дату, фамилию и часы (больше нуля).");
-    return;
-  }
-  timeEntries.push({ date: d, surname: s, hours: h });
-  renderTimeBox();
-  renderPercentTable();
-}
-
-function hoursBySurnameInPeriod(from, to) {
-  const acc = {};
-  timeEntries.forEach(t => {
-    if (!inPeriod(t.date, from, to)) return;
-    acc[t.surname] = (acc[t.surname] || 0) + t.hours;
-  });
-  return acc;
-}
-
-function renderPercentTable() {
-  const box = document.getElementById("percent-table-box");
-  if (!box) return;
-  const per = currentPeriod();
-  const normMap = {};
-  workoutBySurname(currentPivotRows).forEach(([name, v]) => { normMap[name] = v; });
-  const factMap = hoursBySurnameInPeriod(per.from, per.to);
-
-  const names = [];
-  Object.keys(normMap).forEach(n => { if (names.indexOf(n) < 0) names.push(n); });
-  Object.keys(factMap).forEach(n => { if (names.indexOf(n) < 0) names.push(n); });
-
-  if (names.length === 0) {
-    box.innerHTML = '<div class="empty">За выбранный период нет ни нормы, ни внесённых часов.</div>';
-    return;
-  }
-
-  names.sort((a, b) => (normMap[b] || 0) - (normMap[a] || 0));
-
-  let totalNorm = 0, totalFact = 0;
-  const body = names.map(n => {
-    const nv = normMap[n] || 0;
-    const fv = factMap[n] || 0;
-    totalNorm += nv;
-    totalFact += fv;
-    const pct = fv > 0 ? (nv / fv * 100) : null;
-    return [n, nv ? fmt(nv) : "—", fv ? fmt(fv) : "—", pct === null ? "—" : fmt(pct) + " %"];
-  });
-  const totalPct = totalFact > 0 ? fmt(totalNorm / totalFact * 100) + " %" : "—";
-  body.push(["ВСЕГО", totalNorm ? fmt(totalNorm) : "—", totalFact ? fmt(totalFact) : "—", totalPct]);
-
-  box.innerHTML =
-    '<div style="font-size:13px;color:#555;margin-bottom:6px;">' +
-    "Норма — за период с " + ruDate(per.from) + " по " + ruDate(per.to) +
-    " (считается из базы). Факт — часы, внесённые на этой странице за тот же период." +
-    "</div>" + tableHTML(["Фамилия", "Норма, чел·час", "Факт, часы", "Выработка, %"],
-                         body, ["name", "num", "num", "num"]);
-}
-
-// ================= НОРМА ВРЕМЕНИ ПО МЕТОДАМ =================
-
-function renderMethTimeTable() {
-  const box = document.getElementById("meth-time-table-box");
-  if (!box) return;
-
-  const colsSet = {};
-  currentPivotRows.forEach(r => {
-    Object.keys(r).forEach(key => {
-      if (key !== "Фамилия" && NORMS[key] && typeof r[key] === "number" && r[key] > 0) {
-        colsSet[key] = true;
-      }
-    });
-  });
-  const cols = METHOD_ORDER.filter(m => colsSet[m]);
-  Object.keys(colsSet).forEach(m => { if (cols.indexOf(m) < 0) cols.push(m); });
-
-  if (!currentPivotRows.length || cols.length === 0) {
-    box.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
-    return;
-  }
-
-  const header = ["Фамилия"].concat(cols).concat(["ИТОГО"]);
-  const rowsOut = [];
-  let grandTotal = 0;
-  currentPivotRows.forEach(r => {
-    const name = r["Фамилия"];
-    if (!name) return;
-    let rowTotal = 0;
-    const line = cols.map(m => {
-      const v = r[m];
-      if (!(typeof v === "number") || !(v > 0)) return 0;
-      const x = v * NORMS[m][0] * NORMS[m][1];
-      rowTotal += x;
-      return x;
-    });
-    grandTotal += rowTotal;
-    rowsOut.push([name].concat(line.map(x => fmt(x))).concat([fmt(rowTotal)]));
-  });
-  rowsOut.push(["ВСЕГО"].concat(cols.map(() => "—")).concat([fmt(grandTotal)]));
-
-  const classes = ["name"].concat(cols.map(() => "num")).concat(["num"]);
-  box.innerHTML = tableHTML(header, rowsOut, classes);
-}
-
 function drawCharts(fact, rows, cols, detailRows) {
   // График 1: фактически проведено по видам контроля
   const ctx1 = document.getElementById("chart-fact");
   if (factChart) factChart.destroy();
-  if (fact.length) {
+  if (fact.length && ctx1) {
     factChart = new Chart(ctx1, {
       type: "bar",
       data: {
@@ -398,7 +498,7 @@ function drawCharts(fact, rows, cols, detailRows) {
   const ctx2 = document.getElementById("chart-surnames");
   const wrap2 = document.getElementById("surn-chart-wrap");
   if (surnameChart) surnameChart.destroy();
-  if (rows.length) {
+  if (rows.length && ctx2 && wrap2) {
     const methodCols = cols.filter(c => c !== "ИТОГО" && c !== "Заключений");
     // высота графика подстраивается под число фамилий, чтобы подписи не пропадали
     wrap2.style.height = Math.max(260, rows.length * 40) + "px";
@@ -434,7 +534,7 @@ function drawCharts(fact, rows, cols, detailRows) {
         }
       }
     });
-  } else {
+  } else if (wrap2) {
     wrap2.style.height = "260px";
   }
 
@@ -455,24 +555,24 @@ function drawWorkout(pivotRows) {
   const perMethod = workoutByMethod(pivotRows);
 
   if (perSurname.length === 0) {
-    totalBox.innerHTML = "";
-    wrapS.style.height = "260px";
-    surnBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
+    if (totalBox) totalBox.innerHTML = "";
+    if (wrapS) wrapS.style.height = "260px";
+    if (surnBox) surnBox.innerHTML = '<div class="empty">За выбранный период данных нет.</div>';
     return;
   }
 
   const total = perSurname.reduce((s, x) => s + x[1], 0);
   const leader = perSurname[0];
-  totalBox.innerHTML = "Итого за период: <b>" + fmt(total) + " чел·час</b> · лидер: <b>" +
-    leader[0] + "</b> (" + fmt(leader[1]) + ")";
+  if (totalBox) totalBox.innerHTML = "Итого за период: <b>" + fmt(total) + " чел·час</b> · лидер: <b>" +
+    esc(leader[0]) + "</b> (" + fmt(leader[1]) + ")";
 
   // --- График по всем фамилиям: горизонтальные полосы, каждая фамилия видна ---
   // В Chart.js категории рисуются снизу вверх, поэтому сортируем по возрастанию —
   // лидер окажется сверху.
   const sortedAsc = perSurname.slice().sort((a, b) => a[1] - b[1]);
   const maxVal = sortedAsc[sortedAsc.length - 1][1];
-  wrapS.style.height = Math.max(280, sortedAsc.length * 36 + 60) + "px";
-  workoutSurnChart = new Chart(ctxS, {
+  if (wrapS) wrapS.style.height = Math.max(280, sortedAsc.length * 36 + 60) + "px";
+  if (ctxS) workoutSurnChart = new Chart(ctxS, {
     type: "bar",
     data: {
       labels: sortedAsc.map(x => x[0]),
@@ -498,7 +598,7 @@ function drawWorkout(pivotRows) {
 
   // --- Общий график по методам: вертикальные столбцы ---
   const maxM = perMethod.length ? perMethod[0][1] : 0;
-  workoutMethChart = new Chart(ctxM, {
+  if (ctxM) workoutMethChart = new Chart(ctxM, {
     type: "bar",
     data: {
       labels: perMethod.map(x => x[0]),
@@ -522,9 +622,9 @@ function drawWorkout(pivotRows) {
   });
 
   // --- Таблица по фамилиям ---
-  const body = perSurname.map(x => [x[0], fmt(x[1])]);
+  const body = perSurname.map(x => [esc(x[0]), fmt(x[1])]);
   body.push(["ВСЕГО", fmt(total)]);
-  surnBox.innerHTML = tableHTML(["Фамилия", "Выработка, чел·час"], body, ["name", "num"]);
+  if (surnBox) surnBox.innerHTML = tableHTML(["Фамилия", "Выработка, чел·час"], body, ["name", "num"]);
 }
 
 // ---- Кнопки фильтра ----
@@ -534,6 +634,10 @@ function setRange(from, to) {
   document.getElementById("date-day").value = "";
   loadReport();
 }
+
+const r0 = monthRange();
+document.getElementById("date-from").value = r0.from;
+document.getElementById("date-to").value = r0.to;
 
 document.getElementById("period-btn").addEventListener("click", loadReport);
 document.getElementById("today-btn").addEventListener("click", () => setRange(iso(new Date()), iso(new Date())));
@@ -548,3 +652,6 @@ document.getElementById("refresh-btn").addEventListener("click", loadReport);
 document.getElementById("download-btn").addEventListener("click", () => {
   window.open(DATA_DOWNLOAD_URL, "_blank");
 });
+
+renderTimePanel();
+loadReport();
