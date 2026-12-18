@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Сбор отчётов из чата MAX -> база data.xlsx (GitHub Actions).
 Каждый прогон пересобирает данные из всей доступной истории чата заново.
-Из накопленной базы сохраняются только записи старше самой ранней даты,
-которую отдал API (за пределами его памяти).
+Из накопленной базы сохраняются только записи старше самой ранней ДАТЫ И
+ВРЕМЕНИ, которую отдал API (за пределами его памяти) — так старые данные
+не теряются, даже если чат хранит историю ограниченно.
 
 Два слоя данных:
 - «Детально» / «Фамилия x Контроль» — зачёт каждому участнику (совместная
@@ -503,8 +504,9 @@ def resolve_period():
     return first, now, f"текущий месяц с {first:%d.%m.%Y}"
 
 # ---------------- ИСТОРИЯ СООБЩЕНИЙ (рецепт из Colab) ----------------
-def fetch_history(chat_id, max_pages=50, page_size=100):
-    """Дедупликация по mid (защита от перекрытия страниц пагинации)."""
+def fetch_history(chat_id, max_pages=100, page_size=100):
+    """Дедупликация по mid (защита от перекрытия страниц пагинации).
+    max_pages=100 — до 10 000 сообщений за прогон."""
     all_msgs, seen_mids = [], set()
     oldest = None
     for _ in range(max_pages):
@@ -649,21 +651,25 @@ def main():
 
     # --- Пересборка базы: старый хвост (до начала истории API) + свежий разбор ---
     store, fact_store, ok_format = load_old_store()
-    cutoff = None
+    oldest_dt = None
     if messages:
         oldest_ts = min(m["timestamp"] for m in messages)
-        cutoff = datetime.fromtimestamp(oldest_ts / 1000, MSK).strftime("%d.%m.%Y")
+        oldest_dt = datetime.fromtimestamp(oldest_ts / 1000, MSK).replace(tzinfo=None)
+        print("Граница памяти API:", oldest_dt.strftime("%d.%m.%Y %H:%M"),
+              "— всё старше сохраняется из накопленной базы")
 
-    if cutoff is not None and ok_format and not store.empty:
-        keep = pd.to_datetime(store["Дата"], format="%d.%m.%Y", errors="coerce") \
-              < pd.Timestamp(cutoff)
+    if oldest_dt is not None and ok_format and not store.empty:
+        dts = pd.to_datetime(store["Дата"], format="%d.%m.%Y", errors="coerce")
+        tms = pd.to_timedelta(store["Время"].astype(str) + ":00", errors="coerce")
+        keep = (dts + tms.fillna(pd.Timedelta(0))) < oldest_dt
         dropped = len(store) - int(keep.sum())
         store = store[keep]
         print("Из старой базы оставлено строк:", len(store),
               "| удалено (покрыто свежим разбором):", dropped)
-    if cutoff is not None and ok_format and not fact_store.empty:
-        keep_f = pd.to_datetime(fact_store["Дата"], format="%d.%m.%Y",
-                                errors="coerce") < pd.Timestamp(cutoff)
+    if oldest_dt is not None and ok_format and not fact_store.empty:
+        dts_f = pd.to_datetime(fact_store["Дата"], format="%d.%m.%Y", errors="coerce")
+        tms_f = pd.to_timedelta(fact_store["Время"].astype(str) + ":00", errors="coerce")
+        keep_f = (dts_f + tms_f.fillna(pd.Timedelta(0))) < oldest_dt
         fact_store = fact_store[keep_f]
 
     df_new = pd.DataFrame(new_rows)
