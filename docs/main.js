@@ -79,9 +79,11 @@ function iso(d) {
 }
 
 // ---- Расчёт выработки в чел·час ----
-function workoutBySurname(detailRows) {
+// Работает со строками сводки по фамилиям (столбцы = методы контроля):
+// чел·час = количество × норма × коэффициент
+function workoutBySurname(pivotRows) {
   const acc = {};
-  detailRows.forEach(r => {
+  pivotRows.forEach(r => {
     const name = r["Фамилия"];
     if (!name) return;
     if (!acc[name]) acc[name] = 0;
@@ -96,9 +98,9 @@ function workoutBySurname(detailRows) {
   return Object.keys(acc).map(name => [name, Math.round(acc[name] * 100) / 100]);
 }
 
-function workoutByMethod(detailRows) {
+function workoutByMethod(pivotRows) {
   const acc = {};
-  detailRows.forEach(r => {
+  pivotRows.forEach(r => {
     Object.keys(r).forEach(key => {
       const spec = NORMS[key];
       const v = r[key];
@@ -147,7 +149,7 @@ async function loadReport() {
       surnBox.innerHTML = tableHTML(header, body, ["name"].concat(cols.map(() => "num")));
     }
 
-    drawCharts(fact, rows, detailRows);
+    drawCharts(fact, rows, cols, detailRows);
   } catch (e) {
     factBox.innerHTML = "";
     surnBox.innerHTML = '<div class="error">Ошибка загрузки: ' + e.message +
@@ -172,7 +174,7 @@ function tableHTML(header, body, classes) {
   return html;
 }
 
-function drawCharts(fact, rows, detailRows) {
+function drawCharts(fact, rows, cols, detailRows) {
   // График 1: фактически проведено по видам контроля
   const ctx1 = document.getElementById("chart-fact");
   if (factChart) factChart.destroy();
@@ -215,7 +217,7 @@ function drawCharts(fact, rows, detailRows) {
         datasets: [
           {
             label: "Контроль",
-            data: rows.map(r => methodCols.reduce((s, c) => s + r[c], 0)),
+            data: rows.map(r => methodCols.reduce((s, c) => s + (r[c] || 0), 0)),
             backgroundColor: "#008C95",
             borderRadius: 4
           },
@@ -244,10 +246,10 @@ function drawCharts(fact, rows, detailRows) {
     wrap2.style.height = "260px";
   }
 
-  drawWorkout(detailRows);
+  drawWorkout(rows);
 }
 
-function drawWorkout(detailRows) {
+function drawWorkout(pivotRows) {
   const totalBox = document.getElementById("workout-total");
   const surnBox = document.getElementById("workout-table-box");
   const ctxS = document.getElementById("chart-workout-surnames");
@@ -257,8 +259,8 @@ function drawWorkout(detailRows) {
   if (workoutSurnChart) workoutSurnChart.destroy();
   if (workoutMethChart) workoutMethChart.destroy();
 
-  const perSurname = workoutBySurname(detailRows).sort((a, b) => b[1] - a[1]);
-  const perMethod = workoutByMethod(detailRows);
+  const perSurname = workoutBySurname(pivotRows).sort((a, b) => b[1] - a[1]);
+  const perMethod = workoutByMethod(pivotRows);
 
   if (perSurname.length === 0) {
     totalBox.innerHTML = "";
