@@ -77,6 +77,9 @@ CONCL_LINE_RE = re.compile(
 )
 CONCL_TAIL_NUM_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*$")
 
+# Отметкой результата считаются ✅ ✔ ❌ ✖, а также тире — и –
+# («ТВ (замеров): 10 —» — десять замеров, дефектов не найдено).
+# Обычный дефис «-» отметкой НЕ считается (иначе «Нож - 2 шт.» ломается).
 NUM_RE = re.compile(
     r"(?<![\wА-Яа-яA-Za-z/№.])(\d+(?:[.,]\d+)?)"
     r"\s*(образцов|образца|образцы|обр\.?(?![а-яё])"
@@ -84,7 +87,7 @@ NUM_RE = re.compile(
     r"|штук|штуки|шт(?![а-яё])|стыков|стыка|стыки|стык(?![а-яё])|ст(?![а-яё])"
     r"|замеров|замера|замер(?![а-яё])|точек|точки|точка|тчк\.?"
     r"|погонных?\s*метров?|погонных?|п\.?\s*м\.?|(?<![а-яё])пм\b|метров?)?"
-    r"(\s*(?:✅|✔|❌|✖)\uFE0F?)?"
+    r"(\s*(?:✅|✔|❌|✖|—|–)\uFE0F?)?"
     r"(?![А-Яа-яA-Za-z\d/-])"
 )
 
@@ -281,6 +284,7 @@ def extract_items(line, orphan_in=None, carry_pending=None):
         seg_has_compressor = has_compressor or "компрессор" in seg.lower()
 
         entries = []
+        entry_marks = []   # у каждого entry: была ли своя отметка (✅/❌/—)
         last_ok = 0
         prev_unit = ""
 
@@ -295,6 +299,7 @@ def extract_items(line, orphan_in=None, carry_pending=None):
         if lb and "," in lb.group(1):
             parts = [p.strip() for p in lb.group(1).split(",") if p.strip()]
             inner = []
+            inner_marks = []
             for p in parts:
                 m2 = NUM_RE.search(p)
                 if m2 and (m2.group(2) or re.search(r"[✅✔❌✖]", p[m2.end():])) \
@@ -302,8 +307,10 @@ def extract_items(line, orphan_in=None, carry_pending=None):
                     qty = float(m2.group(1).replace(",", "."))
                     unit = classify_unit(m2.group(2), method_name) or "шт"
                     inner.append((qty, unit))
+                    inner_marks.append(bool(m2.group(3)))
             if inner:
                 entries.extend(inner)
+                entry_marks.extend(inner_marks)
                 last_ok = lb.end()
             else:
                 rest = seg[lb.end():]
@@ -315,10 +322,12 @@ def extract_items(line, orphan_in=None, carry_pending=None):
                     qty = float(mn.group(1).replace(",", "."))
                     unit = classify_unit(mn.group(2), method_name)
                     entries.append((qty, unit))
+                    entry_marks.append(bool(mn.group(3)))
                     prev_unit = unit
                     last_ok = lb.end() + mn.end()
                 else:
                     entries.append((float(len(parts)), "шт"))
+                    entry_marks.append(False)
                     last_ok = lb.end()
 
         raz_matches = [rm for rm in RAZ_RE.finditer(seg)
@@ -326,6 +335,7 @@ def extract_items(line, orphan_in=None, carry_pending=None):
         if raz_matches:
             entries = [(float(rm.group(1).replace(",", ".")), "шт")
                        for rm in raz_matches]
+            entry_marks = [False] * len(entries)
             last_ok = raz_matches[-1].end()
         else:
             events = []
@@ -362,6 +372,7 @@ def extract_items(line, orphan_in=None, carry_pending=None):
                             and inside_parens(seg, ev.start())):
                         continue
                     entries.append((qty, unit))
+                    entry_marks.append(bool(check))
                     prev_unit = unit
                     last_ok = ev.end()
                 else:
@@ -373,7 +384,14 @@ def extract_items(line, orphan_in=None, carry_pending=None):
                         continue
                     cm = re.search(r"[✅✔❌✖]\uFE0F?", seg[ev.end():ev.end() + 3])
                     entries.append((1.0, "шт"))
+                    entry_marks.append(True)
                     last_ok = ev.end() + (cm.end() if cm else 0)
+
+        # «Итог N ✅/❌/—, дальше детализация (Нож - 2 шт., 2 образца)»:
+        # если первая запись отмечена, а следующая — без отметки, то это
+        # расшифровка итога, а не дополнительный объём — её не суммируем.
+        if entry_marks and entry_marks[0] and len(entries) > 1:
+            entries = [e for e, mk in zip(entries, entry_marks) if mk]
 
         pending.append(method_name)
         if entries:
