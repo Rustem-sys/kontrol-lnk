@@ -3,7 +3,7 @@ const REPO_USER = "Rustem-sys";       // например: ivanov
 const REPO_NAME = "kontrol-lnk";      // например: kontrol-otchet
 
 // Папка приложения на GitHub Pages
-const APP_URL = "https://" + REPO_USER + ".github.io/" + REPO_NAME + "/";
+const APP_URL = "https://www.kontrol-lnk.ru/";
 // Прямая ссылка на базу данных
 const DATA_URL = "https://raw.githubusercontent.com/" + REPO_USER + "/" + REPO_NAME + "/main/data.xlsx";
 // Файл с табельными номерами и кодами
